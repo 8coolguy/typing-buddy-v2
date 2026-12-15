@@ -1,0 +1,14 @@
+# Datasets are large and carry their own (mostly non-commercial) licenses: never commit them.
+data/raw/
+data/processed/
+# Our own recorded typing sessions (contain faces/hands of real people)
+data/sessions/
+
+.venv/
+__pycache__/
+*.pyc
+*.onnx
+*.pt
+runs/
+# Previews contain crops of non-commercial / no-redistribution dataset images
+data/samples/*.png

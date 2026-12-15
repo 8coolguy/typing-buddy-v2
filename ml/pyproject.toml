@@ -1,0 +1,12 @@
+[project]
+name = "typing-buddy-ml"
+version = "0.1.0"
+description = "Typing Buddy v2: hand keypoint data prep and training"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "numpy>=2.2.6",
+    "opencv-python-headless>=5.1.0.95",
+    "pillow>=12.3.0",
+    "requests>=2.34.2",
+    "tqdm>=4.70.1",
+]
