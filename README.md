@@ -31,6 +31,24 @@ Typing: just start typing. `Esc` picks a new quote; `Enter` after finishing goes
      per-frame timestamps from `requestVideoFrameCallback` for frame/key alignment
    - `meta.json` – camera settings, placement, participant, quote, result
 
+### Labelling which finger pressed each key
+
+Open the **Label** tab (`#/label`) and drop a session zip. The video jumps to each key press.
+Pick the finger with home-row shortcuts: left hand `a s d f v` (pinky→thumb), right hand
+`n j k l ;` (thumb→pinky). `Enter` accepts the usual finger for that key, `x` marks "can't
+tell", `space` replays the press in slow motion, and `←/→` step one frame. Labels autosave in
+the browser. **Export labels.json** and put it next to `keystrokes.json` in the session folder:
+
+```json
+{ "schema_version": 1, "session_id": "...", "labeler": "p01", "updated_at": "...",
+  "labels": [ { "event_index": 0, "t_ms": 757.4, "key": "x", "code": "KeyX",
+                "finger": "L_index", "status": "labeled",
+                "expected_finger": "R_middle", "key_finger": "L_ring" } ] }
+```
+
+`event_index` indexes `keystrokes.json` `events`. `status` is `labeled` or `ambiguous`
+(`finger: null`). A zip that already contains `labels.json` resumes from it.
+
 Video never leaves the browser unless you download it. Get consent before recording anyone
 else (see the consent notes in `ml/data/README.md`).
 

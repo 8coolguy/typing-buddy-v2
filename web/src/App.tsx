@@ -195,9 +195,8 @@ export default function App() {
   const shift = nextChar !== undefined ? expectedShift(nextChar) : null;
 
   return (
-    <div className="app">
-      <header className="top">
-        <h1>Typing Buddy <span>v2</span></h1>
+    <>
+      <div className="toolbar">
         <div className="controls">
           {(["short", "medium", "long", "any"] as const).map((f) => (
             <button key={f} className={f === filter ? "chip active" : "chip"} onClick={() => { setFilter(f); nextQuote(f); }}>
@@ -206,7 +205,7 @@ export default function App() {
           ))}
           <button className="chip" onClick={() => nextQuote()}>new quote (esc)</button>
         </div>
-      </header>
+      </div>
 
       <main className="layout">
         <section className="panel typing">
@@ -291,6 +290,6 @@ export default function App() {
           )}
         </aside>
       </main>
-    </div>
+    </>
   );
 }
