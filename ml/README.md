@@ -26,6 +26,11 @@ horizontal flip (left/right label swapped), colour and gamma (dim rooms), motion
 
 ## Metrics
 
+Fingertip identity (`tip_id_*`): each predicted tip is matched to its nearest *true*
+fingertip. It counts as `correct` if that's its own finger, `swap` if it's another finger's
+tip, and `far` if no tip is within 20 % of the hand size. Only hands with all 5 tips visible
+are counted.
+
 Errors are normalised by the keypoint box size (the hand's extent in the crop):
 - `pck@0.1`: share of keypoints within 10 % of the hand size. `tip_*` uses the 5 fingertips only.
 - `*_err_px`: mean error in crop pixels (192-px crops).
@@ -48,6 +53,9 @@ uv run python -m tbml.train --name cpu_small --backbone mnv3_small \
 # 3. Evaluate on held-out sets, draw predictions (green = label, orange = prediction)
 uv run python -m tbml.evaluate runs/cpu_small/best.pt --limit 1000 --vis
 #    (--limit 1000 matches the packed test_frei; the full test_cmu pack serves any limit)
+
+# 3b. Fingertip identity: plain argmax vs chain assignment vs finger ordering (tuned on val)
+uv run python -m tbml.identity runs/cpu_small/best.pt
 
 # 4. Export to ONNX, check parity, calibrate INT8, benchmark batch-1 CPU latency
 uv run python -m tbml.export runs/cpu_small/best.pt --int8 --eval-limit 1000
@@ -115,3 +123,35 @@ needs INT8:
 
 Also benchmark on hardware with fast int8 dot products (VNNI, ARM dotprod). On this
 Haswell, FP32 ONNX Runtime is the right choice.
+
+### 2026-12-16: fingertip identity on `cpu_small`
+
+Can each fingertip be named, i.e. thumb/index/middle/ring/pinky? The model outputs one heatmap
+per joint, so every tip comes with a name. How often is the name right?
+
+| test_frei (1000) | right finger | swap | far | tip pck@0.1 |
+|---|---|---|---|---|
+| plain argmax | 48.9 % | 41.4 % | 9.7 % | 0.483 |
+| `chain` (Hungarian on tip candidates vs each finger's joint chain) | 49.9 % | 36.5 % | 13.6 % | 0.468 |
+| `order` (re-sort index..pinky by knuckle angle around wrist) | 47.0 % | 43.3 % | 9.7 % | 0.466 |
+| `chain+order` | 47.5 % | 38.9 % | 13.6 % | 0.447 |
+
+CMU shows the same pattern: argmax 37.7 % right, `chain` 39.1 %. Parameters were tuned on
+val (`beta 0.5, ratio 1.1, 3 peaks/channel`). Results are in `runs/cpu_small/identity.json`.
+Ordering doesn't help even on the ~64 % (FreiHAND) / 75 % (CMU) of hands whose true tips are
+in knuckle order.
+
+**Why the fixes barely help.** 77 % of swaps (on both test sets) are **duplicates**: two
+fingers' heatmaps peak on the same tip, and the skipped finger gets no peak anywhere. Only
+23 % are clean permutations that re-sorting could fix. Neighbouring true tips sit only
+~0.15 of the hand size apart, about 4 heatmap cells at stride 4, so with sigma 2 the targets
+overlap. So the fix belongs in the model and training, not in post-processing:
+- Train longer and on more data (val was still improving).
+- Finer output: stride 2, or a larger input, so adjacent tips are more cells apart. A smaller
+  sigma for tips helps too.
+- Online hard keypoint mining (weight the worst joints in each batch). Add a loss term that
+  penalises two tip channels peaking on the same spot.
+- On video: tracking from the previous frame (a duplicate rarely appears in every frame).
+
+`chain` stays available (`tbml.postprocess.chain_assign`) as a small gain in swaps but isn't
+on by default: it trades swaps for "far" errors.
