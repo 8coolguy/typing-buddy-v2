@@ -1,0 +1,117 @@
+# ml/: fingertip landmark model
+
+Data setup (downloads, licences, common JSONL format) is in [`data/README.md`](data/README.md).
+This file covers training.
+
+## Model
+
+`tbml/model.py`: **HeatmapNet**
+- ImageNet-pretrained MobileNetV3 backbone (`mnv3_small` or `mnv3_large`).
+- An FPN-style decoder merges stride 32/16/8/4 features and outputs 21 Gaussian heatmaps at
+  ¼ input resolution (48×48 for a 192×192 crop).
+- Decoding is argmax plus a quarter-pixel shift (`tbml/data.py: decode_heatmaps`).
+- The loss is per-joint MSE, masked by visibility and by whether the joint is inside the crop.
+
+Input is a square crop around one hand. Training uses random scale, shift, ±45° rotation,
+horizontal flip (left/right label swapped), colour and gamma (dim rooms), motion blur, and noise.
+
+## Splits
+
+| name | contents |
+|---|---|
+| `train` | FreiHAND train (95 % of poses) + CMU manual train |
+| `val` | FreiHAND train, held-out 5 % of **poses** (never split by image: 4 backgrounds share a pose) |
+| `test_frei` | FreiHAND evaluation set (unseen subjects) |
+| `test_cmu` | CMU manual test (real photos, left and right hands) |
+
+## Metrics
+
+Errors are normalised by the keypoint box size (the hand's extent in the crop):
+- `pck@0.1`: share of keypoints within 10 % of the hand size. `tip_*` uses the 5 fingertips only.
+- `*_err_px`: mean error in crop pixels (192-px crops).
+
+## Workflow
+
+```bash
+uv sync
+uv run pytest                                            # pipeline unit tests
+
+# 1. Pack crops into one file (big win on a spinning disk: ~18 -> 230 img/s for loading)
+uv run python -m tbml.pack train --limit 16000
+uv run python -m tbml.pack val test_frei --limit 1000
+uv run python -m tbml.pack test_cmu
+
+# 2. Train (uses packed files automatically when split + limit match)
+uv run python -m tbml.train --name cpu_small --backbone mnv3_small \
+    --train-limit 16000 --epochs 6 --workers 3 --threads 5
+
+# 3. Evaluate on held-out sets, draw predictions (green = label, orange = prediction)
+uv run python -m tbml.evaluate runs/cpu_small/best.pt --limit 1000 --vis
+#    (--limit 1000 matches the packed test_frei; the full test_cmu pack serves any limit)
+
+# 4. Export to ONNX, check parity, calibrate INT8, benchmark batch-1 CPU latency
+uv run python -m tbml.export runs/cpu_small/best.pt --int8 --eval-limit 1000
+```
+
+Everything a run writes goes to `runs/<name>/` (git-ignored): `log.jsonl`, `best.pt`,
+`last.pt`, `eval.json`, `pred_*.png`, `model.onnx`, `model.int8.onnx`, `export.json`.
+
+## On a GPU machine
+
+Point torch at a CUDA wheel index in `pyproject.toml` (see the comment there). Then train on
+the full set: drop `--train-limit`, or pack a bigger limit. Use `--backbone mnv3_large
+--batch 64 --epochs 40 --workers 8`. The device is picked automatically (`--device cuda`
+to force it).
+
+**Note:** pack files are pickles. Only load ones this project wrote.
+
+## Results log
+
+### 2026-12-16: `cpu_small`, a CPU pipeline check (not a tuned model)
+
+Machine: i7-4700MQ (Haswell, 4 cores, AVX2, **no VNNI**), 7 GB RAM, spinning disk, no GPU.
+Setup: `mnv3_small`, 192 px input, 16k-crop train subset, 6 epochs, batch 32. Training took
+73 min (~23 img/s).
+
+| split | pck@0.1 | tip pck@0.1 | tip pck@0.2 | tip err (px @192) |
+|---|---|---|---|---|
+| val (FreiHAND held-out poses) | 0.628 | 0.503 | – | 23.4 |
+| test_frei (unseen subjects, 1000) | 0.557 | 0.483 | 0.651 | 26.4 |
+| test_cmu (real photos, 846) | 0.340 | 0.352 | 0.536 | 32.8 |
+
+Val improved every epoch, so the model is still under-trained. More data and epochs on a
+GPU is the obvious next step. CMU is far harder than FreiHAND (real scenes, occlusion, both
+hands). Typical errors: fingertips swapped between neighbouring fingers, and self-occluded
+hands.
+
+Batch-1 latency on the same CPU (4 threads):
+
+| runtime | p50 | p95 | tip pck@0.1 |
+|---|---|---|---|
+| PyTorch FP32 | 12.9 ms | 13.4 ms | 0.483 |
+| ONNX Runtime FP32 | 5.0 ms | 11.6 ms | 0.483 (max abs diff vs PyTorch 1.4e-6) |
+| ONNX Runtime INT8 (static QDQ) | 5.2 ms | 12.6 ms | **0.058, broken** |
+
+**INT8 findings.** Post-training static quantisation destroys accuracy for this model, and it
+isn't faster on this CPU anyway. What was tried (all on test_frei):
+- MinMax, percentile and entropy calibration: tip pck@0.1 stays at 0.06–0.14.
+- `reduce_range` and u8u8 to rule out u8s8 saturation on non-VNNI x86: no fix.
+- Head kept in FP32; backbone-only or decoder-only INT8; mixed precision keeping the
+  lowest-SQNR nodes in FP32: no fix.
+
+A per-tensor SQNR pass (`onnxruntime.quantization.qdq_loss_debug`) shows the damage starts
+at the very first layers:
+- First conv output: 16 dB.
+- First block's ReLU: 6.7 dB from quantising that tensor alone.
+- Its squeeze-excite branch: 0 dB.
+
+That's the known MobileNetV3 PTQ problem: per-channel activation ranges spread widely after
+BN folding, so one 8-bit scale per tensor can't fit them all. Fixes to try when an edge target
+needs INT8:
+- Quantisation-aware training (QAT).
+- Cross-layer equalisation.
+- A quantisation-friendly backbone (ReLU, no squeeze-excite: MobileNetV2 or "minimalistic"
+  MobileNetV3).
+
+Also benchmark on hardware with fast int8 dot products (VNNI, ARM dotprod). On this
+Haswell, FP32 ONNX Runtime is the right choice.

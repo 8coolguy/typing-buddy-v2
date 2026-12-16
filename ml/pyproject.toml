@@ -2,11 +2,36 @@
 name = "typing-buddy-ml"
 version = "0.1.0"
 description = "Typing Buddy v2: hand keypoint data prep and training"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "numpy>=2.2.6",
+    "onnx>=1.23.2",
+    "onnxruntime>=1.32.0",
+    "onnxscript>=0.7.2",
     "opencv-python-headless>=5.1.0.95",
     "pillow>=12.3.0",
     "requests>=2.34.2",
+    "torch>=2.16.0",
+    "torchvision>=0.29.2",
     "tqdm>=4.70.1",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+# CPU wheels for this laptop. On a CUDA machine, point torch/torchvision at a CUDA index
+# (e.g. https://download.pytorch.org/whl/cu128) instead.
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
