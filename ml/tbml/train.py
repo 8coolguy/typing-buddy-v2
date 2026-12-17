@@ -11,6 +11,7 @@ stops a run), restoring the model, optimizer, LR schedule, step and best score. 
 
 from __future__ import annotations
 
+import os
 import argparse
 import json
 import math
@@ -75,7 +76,7 @@ def main(argv=None):
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--wd", type=float, default=1e-4)
-    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
     p.add_argument("--train-limit", type=int, default=None, help="random subset of train (CPU runs)")
     p.add_argument("--val-limit", type=int, default=1000)
     p.add_argument("--max-minutes", type=float, default=None, help="stop training after this long")

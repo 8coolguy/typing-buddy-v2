@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import argparse
 import json
 from pathlib import Path
@@ -55,7 +56,7 @@ def main(argv=None):
     p.add_argument("--splits", nargs="+", default=["test_frei", "test_cmu"])
     p.add_argument("--limit", type=int, default=None, help="random subset per split")
     p.add_argument("--batch", type=int, default=64)
-    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
     p.add_argument("--vis", action="store_true", help="write a prediction grid per split")
     p.add_argument("--device", default="auto")
     args = p.parse_args(argv)

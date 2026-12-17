@@ -7,6 +7,7 @@ Tunes chain_assign's parameters on `val`, then reports every variant on the test
 
 from __future__ import annotations
 
+import os
 import argparse
 import itertools
 import json
@@ -50,7 +51,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("checkpoint")
     p.add_argument("--limit", type=int, default=1000)
-    p.add_argument("--workers", type=int, default=3)
+    p.add_argument("--workers", type=int, default=min(3, os.cpu_count() or 1))
     args = p.parse_args(argv)
 
     torch.set_num_threads(4)

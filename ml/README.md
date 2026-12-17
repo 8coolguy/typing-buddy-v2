@@ -85,6 +85,21 @@ when `--max-minutes` stops a run. Rerun the same command with `--resume` to cont
 
 ## Results log
 
+### 2026-12-17: `colab_large`, first GPU run (Colab T4)
+
+Setup: `mnv3_large`, 192 px, full train set (~125.6k crops), 15 epochs, batch 64, 2 CPU workers.
+
+| split | pck@0.1 | tip pck@0.1 | tip pck@0.2 | tip err (px @192) | tip id right / swap / far |
+|---|---|---|---|---|---|
+| val | – | 0.827 | – | 9.5 | 84.8 / 12.5 / 2.8 % |
+| test_frei | 0.818 | 0.750 | 0.877 | 12.8 | 76.0 / 19.1 / 4.9 % |
+| test_cmu | 0.563 | 0.533 | 0.713 | 22.6 | 56.4 / 28.7 / 14.8 % |
+
+Against `cpu_small` on test_frei: tip pck@0.1 0.483 -> 0.750, tip error 26.4 -> 12.8 px, right
+finger 48.9 -> 76.0 %. On CMU: 0.352 -> 0.533 and 37.7 -> 56.4 %. Chain assignment now tunes to
+a no-op (1 peak per channel = plain argmax) and finger ordering costs 5-9 points, so neither
+helps this model. Swaps (19 % FreiHAND, 29 % CMU) are still the main identity error.
+
 ### 2026-12-16: `cpu_small`, a CPU pipeline check (not a tuned model)
 
 Machine: i7-4700MQ (Haswell, 4 cores, AVX2, **no VNNI**), 7 GB RAM, spinning disk, no GPU.
