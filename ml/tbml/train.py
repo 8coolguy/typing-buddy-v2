@@ -2,6 +2,11 @@
 
   uv run python -m tbml.train --name smoke --train-limit 2000 --epochs 1   # pipeline check
   uv run python -m tbml.train --name base --epochs 40 --batch 64            # real run (GPU)
+  uv run python -m tbml.train --name base --epochs 40 --batch 64 --resume   # continue after a disconnect
+
+--resume continues from runs/<name>/last.pt (saved after every epoch and when --max-minutes
+stops a run), restoring the model, optimizer, LR schedule, step and best score. Keep --epochs,
+--batch and --train-limit the same as the original run so the schedule lines up.
 """
 
 from __future__ import annotations
@@ -77,6 +82,7 @@ def main(argv=None):
     p.add_argument("--device", default="auto")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--threads", type=int, default=None, help="torch CPU threads for the model")
+    p.add_argument("--resume", action="store_true", help="continue from runs/<name>/last.pt if it exists")
     args = p.parse_args(argv)
 
     torch.manual_seed(args.seed)
@@ -100,10 +106,28 @@ def main(argv=None):
         opt, lambda s: (s + 1) / warmup if s < warmup else 0.5 * (1 + math.cos(math.pi * (s - warmup) / max(1, total - warmup)))
     )
 
+    best, step, epoch = -1.0, 0, 0
+    last_path = run / "last.pt"
+    if args.resume and last_path.exists():
+        ckpt = torch.load(last_path, map_location=device, weights_only=False)
+        if "optimizer" not in ckpt:
+            raise SystemExit(f"{last_path} has no optimizer state (saved by an older version); can't resume")
+        if ckpt.get("total_steps") != total:
+            print(f"warning: run had {ckpt.get('total_steps')} total steps, now {total}; the LR schedule will shift")
+        model.load_state_dict(ckpt["model"])
+        opt.load_state_dict(ckpt["optimizer"])
+        sched.load_state_dict(ckpt["scheduler"])
+        step, epoch, best = ckpt["step"], ckpt["epoch"] + 1, ckpt["best"]
+        torch.set_rng_state(ckpt["torch_rng"])
+        print(f"resumed {last_path} at epoch {epoch}, step {step}/{total}, best tip_pck@0.1 {best:.3f}")
+    elif args.resume:
+        print(f"--resume: no {last_path} yet, starting fresh")
+
     log = open(run / "log.jsonl", "a")
-    best, step, t0 = -1.0, 0, time.time()
+    t0 = time.time()
     stop = False
-    for epoch in range(args.epochs):
+    # Step-driven so a run stopped mid-epoch (--max-minutes) resumes without losing schedule steps.
+    while step < total and not stop:
         model.train()
         running, seen, te = 0.0, 0, time.time()
         for img, hm, w, *_ in train_loader:
@@ -118,6 +142,8 @@ def main(argv=None):
             if step % 20 == 0:
                 rate = seen / (time.time() - te)
                 print(f"epoch {epoch} step {step}/{total} loss {running / seen:.3f} ({rate:.0f} img/s)", flush=True)
+            if step >= total:
+                break
             if args.max_minutes and time.time() - t0 > args.max_minutes * 60:
                 stop = True
                 break
@@ -128,14 +154,19 @@ def main(argv=None):
         print(json.dumps(rec), flush=True)
         log.write(json.dumps(rec) + "\n")
         log.flush()
-        ckpt = {"model": model.state_dict(), "backbone": args.backbone, "size": args.size, "epoch": epoch, "val": metrics}
-        torch.save(ckpt, run / "last.pt")
         if metrics.get("tip_pck@0.1", 0) > best:
             best = metrics["tip_pck@0.1"]
-            torch.save(ckpt, run / "best.pt")
+            torch.save({"model": model.state_dict(), "backbone": args.backbone, "size": args.size,
+                        "epoch": epoch, "val": metrics}, run / "best.pt")
+        ckpt = {"model": model.state_dict(), "backbone": args.backbone, "size": args.size, "epoch": epoch,
+                "val": metrics, "optimizer": opt.state_dict(), "scheduler": sched.state_dict(), "step": step,
+                "total_steps": total, "best": best, "torch_rng": torch.get_rng_state()}
+        tmp = last_path.with_suffix(".tmp")
+        torch.save(ckpt, tmp)
+        tmp.replace(last_path)  # atomic, so a disconnect mid-save can't corrupt last.pt
+        epoch += 1
         if stop:
-            print(f"stopped after --max-minutes {args.max_minutes}")
-            break
+            print(f"stopped after --max-minutes {args.max_minutes}; continue with --resume")
     print(f"best val tip_pck@0.1 = {best:.3f}  ->  {run / 'best.pt'}")
 
 

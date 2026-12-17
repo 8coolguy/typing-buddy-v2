@@ -66,10 +66,20 @@ Everything a run writes goes to `runs/<name>/` (git-ignored): `log.jsonl`, `best
 
 ## On a GPU machine
 
-Point torch at a CUDA wheel index in `pyproject.toml` (see the comment there). Then train on
-the full set: drop `--train-limit`, or pack a bigger limit. Use `--backbone mnv3_large
---batch 64 --epochs 40 --workers 8`. The device is picked automatically (`--device cuda`
-to force it).
+**Google Colab (easiest):** open
+[`colab_train.ipynb`](https://colab.research.google.com/github/8coolguy/typing-buddy-v2/blob/main/ml/colab_train.ipynb)
+in Colab and run the cells top to bottom; the first cell explains the one-time setup (T4 runtime,
+a read-only GitHub token in Colab Secrets). It caches the packed data and saves checkpoints to
+Google Drive, so after a disconnect you rerun the notebook and training continues.
+
+**Any other CUDA machine:** point torch at a CUDA wheel index in `pyproject.toml` (see the comment
+there), then train on the full set: drop `--train-limit`, or pack a bigger limit. Use
+`--backbone mnv3_large --batch 64 --epochs 40 --workers 8`. The device is picked automatically
+(`--device cuda` to force it).
+
+**Resuming:** `last.pt` holds the optimizer, schedule and step, and is saved after every epoch and
+when `--max-minutes` stops a run. Rerun the same command with `--resume` to continue; keep
+`--epochs`, `--batch` and `--train-limit` unchanged so the schedule lines up.
 
 **Note:** pack files are pickles. Only load ones this project wrote.
 
