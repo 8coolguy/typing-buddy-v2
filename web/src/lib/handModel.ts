@@ -23,7 +23,8 @@ export interface Keypoint {
 }
 
 export async function loadModel(source: string | ArrayBuffer): Promise<ort.InferenceSession> {
-  ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 1);
+  // Threads need cross-origin isolation (secure context + COOP/COEP headers); otherwise use one.
+  ort.env.wasm.numThreads = crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
   const opts: ort.InferenceSession.SessionOptions = { executionProviders: ["wasm"] };
   return typeof source === "string"
     ? ort.InferenceSession.create(source, opts)
@@ -65,4 +66,32 @@ export async function runModel(session: ort.InferenceSession, rgba: Uint8Clamped
   const hm = result[session.outputNames[0]];
   const [, joints, h, w] = hm.dims as number[];
   return decodeHeatmaps(hm.data as Float32Array, joints, h, w);
+}
+
+export interface Roi { x: number; y: number; side: number }
+
+/** Square box the model sees, in video pixels, kept inside the frame. */
+export function clampRoi(cx: number, cy: number, side: number, w: number, h: number): Roi {
+  side = Math.min(side, w, h);
+  const x = Math.min(Math.max(cx - side / 2, 0), w - side);
+  const y = Math.min(Math.max(cy - side / 2, 0), h - side);
+  return { x, y, side };
+}
+
+/** Mean heatmap peak over all joints: a rough "is there a hand in the box" score. */
+export const handScore = (kps: Keypoint[]) => kps.reduce((a, k) => a + k.conf, 0) / kps.length;
+
+/**
+ * Box for the next frame from this frame's keypoints: centred on the hand, 1.5x its extent,
+ * which is how training crops were made (tbml.data: keypoint box * margin 1.5).
+ */
+export function roiFromKeypoints(kps: Keypoint[], roi: Roi, minConf: number, w: number, h: number): Roi | null {
+  const s = roi.side / INPUT_SIZE;
+  const pts = kps.filter((k) => k.conf >= minConf).map((k) => [roi.x + (k.x + 0.5) * s, roi.y + (k.y + 0.5) * s]);
+  if (pts.length < 12) return null;
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const side = Math.max(x1 - x0, y1 - y0, Math.min(w, h) * 0.12) * 1.5;
+  return clampRoi((x0 + x1) / 2, (y0 + y1) / 2, side, w, h);
 }

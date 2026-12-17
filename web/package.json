@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "fetch-quotes": "node scripts/fetch-quotes.mjs",
-    "copy-model": "node scripts/copy-model.mjs"
+    "copy-model": "node scripts/copy-model.mjs",
+    "dev:https": "HTTPS=1 vite --host 0.0.0.0 --port 5174 --bypass-lock"
   },
   "dependencies": {
     "fflate": "^0.8.4",
@@ -21,6 +22,7 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "oxlint": "^1.97.0",
     "typescript": "~7.0.2",

@@ -26,6 +26,11 @@ export function CameraPanel({
 
   async function start(id = deviceId) {
     setError("");
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setError(`The camera is blocked on plain http at ${location.hostname}: browsers only allow it on localhost or https. `
+        + `Open https://${location.hostname}:5174/ (npm run dev:https) or tunnel: ssh -L 5173:localhost:5173 ${location.hostname}.`);
+      return;
+    }
     try {
       stream?.getTracks().forEach((t) => t.stop());
       const s = await navigator.mediaDevices.getUserMedia({

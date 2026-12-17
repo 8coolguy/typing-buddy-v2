@@ -66,8 +66,13 @@ npm run copy-model -- ../ml/runs/gpu_large/model.onnx
 
 You can also load any `.onnx` from disk with **Load .onnx...** on the page. Hold one hand
 inside the blue box so it fills about two-thirds of it: the model only sees the box (it has no
-hand detector yet). The camera needs `localhost` or https, so from another computer use an SSH
-tunnel: `ssh -L 5173:localhost:5173 <this machine>`, then open `http://localhost:5173/#/model`.
+hand detector yet). With **Follow hand** on, the box re-centres on the hand each frame at 1.5x its
+size, matching how training crops were made.
+
+The camera only works on `localhost` or https. To use it from another computer, either:
+- run `npm run dev:https` as well (port 5174, self-signed certificate: accept the browser warning
+  once) and open `https://<this machine's IP>:5174/`, or
+- tunnel: `ssh -L 5173:localhost:5173 <this machine>`, then open `http://localhost:5173/#/model`.
 
 ## Data for the landmark model
 
