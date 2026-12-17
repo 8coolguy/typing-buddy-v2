@@ -8,10 +8,12 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "fetch-quotes": "node scripts/fetch-quotes.mjs"
+    "fetch-quotes": "node scripts/fetch-quotes.mjs",
+    "copy-model": "node scripts/copy-model.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.4",
+    "onnxruntime-web": "^1.31.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

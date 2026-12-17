@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import App from "./App";
 import { LabelTool } from "./components/LabelTool";
+import { ModelDemo } from "./components/ModelDemo";
 
-const PAGES = { type: "Type", label: "Label" } as const;
+const PAGES = { type: "Type", label: "Label", model: "Model" } as const;
 type Page = keyof typeof PAGES;
 
 function pageFromHash(): Page {
-  return location.hash === "#/label" ? "label" : "type";
+  const name = location.hash.replace(/^#\/?/, "");
+  return name in PAGES ? (name as Page) : "type";
 }
 
 export default function Root() {
@@ -28,7 +30,7 @@ export default function Root() {
           ))}
         </nav>
       </header>
-      {page === "type" ? <App /> : <LabelTool />}
+      {page === "type" ? <App /> : page === "label" ? <LabelTool /> : <ModelDemo />}
     </div>
   );
 }

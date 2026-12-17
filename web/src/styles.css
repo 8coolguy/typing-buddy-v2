@@ -106,3 +106,11 @@ fieldset label:not(.check) { display: flex; flex-direction: column; gap: 4px; fo
 details summary { cursor: pointer; }
 .hand-name { grid-column: 1 / -1; }
 .events kbd { text-align: center; }
+
+/* Model demo */
+.demo-video canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.hidden-video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.demo-empty { height: 100%; display: grid; place-items: center; }
+.legend { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }

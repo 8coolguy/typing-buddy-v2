@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Trained models (built from non-commercial datasets): copy locally with npm run copy-model
+public/models/

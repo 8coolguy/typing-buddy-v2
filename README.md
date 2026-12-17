@@ -52,6 +52,23 @@ the browser. **Export labels.json** and put it next to `keystrokes.json` in the 
 Video never leaves the browser unless you download it. Get consent before recording anyone
 else (see the consent notes in `ml/data/README.md`).
 
+## Try the model live
+
+The **Model** tab (`#/model`) runs an exported fingertip model on your webcam in the browser
+(onnxruntime-web, WASM, about 20-35 ms per frame on a laptop). Copy a model in first; models are
+git-ignored because they are trained on non-commercial data:
+
+```bash
+cd web
+npm run copy-model                                # ml/runs/cpu_small/model.onnx by default
+npm run copy-model -- ../ml/runs/gpu_large/model.onnx
+```
+
+You can also load any `.onnx` from disk with **Load .onnx...** on the page. Hold one hand
+inside the blue box so it fills about two-thirds of it: the model only sees the box (it has no
+hand detector yet). The camera needs `localhost` or https, so from another computer use an SSH
+tunnel: `ssh -L 5173:localhost:5173 <this machine>`, then open `http://localhost:5173/#/model`.
+
 ## Data for the landmark model
 
 ```bash
