@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { unzipSync, strFromU8 } from "fflate";
 import { FINGERS, FINGER_LABEL, type Finger } from "../lib/fingers";
 import { type HandModel, loadModel } from "../lib/handModel";
-import { type KeyboardMap, parseMap } from "../lib/keyboardMap";
+import { codeLabel, emptyMap, type KeyboardMap, parseMap, positionsOf } from "../lib/keyboardMap";
 import { downloadBlob, type FrameLog, type KeyEventLog } from "../lib/recorder";
 import { KeypointEditor, type KeypointLabel } from "./KeypointEditor";
+import { KeySpotlight } from "./KeySpotlight";
 
 // Home-row shortcuts: left hand a s d f v, right hand n j k l ;
 const SHORTCUT: Record<Finger, string> = {
@@ -50,6 +51,13 @@ function keyName(k: string) {
   return SHORT_KEY[k] ?? (k.length > 3 ? k.slice(0, 3) : k);
 }
 
+/** What the press card says for a key: "space" rather than " ". */
+function bigKey(k: string) {
+  return k === " " ? "space" : k.length === 1 ? k.toUpperCase() : k;
+}
+
+type Fly = { id: number; dir: "left" | "right" | "up"; key: string; verdict: string };
+
 function storageKey(id: string) {
   return `tb2-labels:${id}`;
 }
@@ -69,6 +77,9 @@ export function LabelTool() {
   const [importedMap, setImportedMap] = useState<KeyboardMap | null>(null);
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
   const [videoSize, setVideoSize] = useState(0); // bumps when the video's size is known
+  const [spotlight, setSpotlight] = useState(true);
+  const [fly, setFly] = useState<Fly | null>(null); // the card that was just decided, swiping away
+  const flyTimer = useRef(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const loopRef = useRef<number>(0);
   const listRef = useRef<HTMLOListElement>(null);
@@ -232,9 +243,41 @@ export function LabelTool() {
         else delete next[idx];
         return next;
       });
-      if (label && advance) move(1);
+      if (label && advance) {
+        const e = session?.events[idx];
+        const dir = label.finger ? (label.finger.startsWith("L_") ? "left" : "right") : "up";
+        setFly({ id: idx, dir, key: bigKey(e?.key ?? ""), verdict: label.finger ? FINGER_LABEL[label.finger] : "Can't tell" });
+        window.clearTimeout(flyTimer.current);
+        flyTimer.current = window.setTimeout(() => setFly(null), 380);
+        move(1);
+      }
     },
-    [cursor, items, move],
+    [cursor, items, move, session],
+  );
+
+  /** Mark where the current key is (clicked on the video): edits a copy of the session's map. */
+  const placeKey = useCallback(
+    (x: number, y: number, moveExisting: boolean) => {
+      const v = videoRef.current;
+      if (!current || !v?.videoWidth) return;
+      const base = importedMap ?? (session?.meta.keyboard_map as KeyboardMap | null | undefined) ?? emptyMap(v.videoWidth, v.videoHeight);
+      const kx = (x * base.frame_size[0]) / v.videoWidth;
+      const ky = (y * base.frame_size[1]) / v.videoHeight;
+      let keys = [...base.keys];
+      if (moveExisting) {
+        // Move the nearest position of this key (a key can have several, e.g. Space on a split board).
+        let best = -1;
+        let bestD = Infinity;
+        keys.forEach((k, i) => {
+          const d = k.code === current.code ? (k.x - kx) ** 2 + (k.y - ky) ** 2 : Infinity;
+          if (d < bestD) { bestD = d; best = i; }
+        });
+        if (best >= 0) keys = keys.filter((_, i) => i !== best);
+      }
+      keys.push({ code: current.code, x: Math.round(kx), y: Math.round(ky) });
+      setImportedMap({ ...base, keys, updated_at: new Date().toISOString() });
+    },
+    [current, importedMap, session],
   );
 
   useEffect(() => {
@@ -254,6 +297,7 @@ export function LabelTool() {
       else if (k === "arrowdown" || k === "]") move(1);
       else if (k === "arrowup" || k === "[") move(-1);
       else if (k === " " || k === "r") replay();
+      else if (k === "h") setSpotlight((s) => !s);
       else if (k === "arrowleft" && v) seek(v.currentTime * 1000 - frameStepMs);
       else if (k === "arrowright" && v) seek(v.currentTime * 1000 + frameStepMs);
       else handled = false;
@@ -317,6 +361,7 @@ export function LabelTool() {
   }
 
   const label = current && items.length ? labels[items[cursor]] : undefined;
+  const keyMapped = Boolean(current && sessionMap && positionsOf(sessionMap, current.code).length);
   const mismatches = items.filter((i) => {
     const l = labels[i];
     return l?.finger && session?.events[i].key_finger && l.finger !== session.events[i].key_finger;
@@ -387,10 +432,21 @@ export function LabelTool() {
                   onSave={saveKeypoints}
                 />
               )}
-              {current && (
-                <div className="overlay">
-                  <kbd>{current.key === " " ? "space" : current.key}</kbd>
-                  <span>t = {current.t_ms.toFixed(0)} ms</span>
+              {current && spotlight && (
+                <KeySpotlight
+                  video={videoEl}
+                  videoSize={videoSize}
+                  map={sessionMap}
+                  code={current.code}
+                  label={codeLabel(current.code) === "␣" ? "space" : codeLabel(current.code)}
+                  mirrored={mirrored}
+                  onPlace={mode === "finger" ? placeKey : undefined}
+                />
+              )}
+              {current && spotlight && mode === "finger" && !keyMapped && (
+                <div className="video-prompt">
+                  Click the <b>{bigKey(current.key)}</b> key in the picture to mark where it is
+                  <span className="small"> (once per key · Shift+click moves it later)</span>
                 </div>
               )}
             </div>
@@ -401,44 +457,71 @@ export function LabelTool() {
               <button onClick={() => move(1)}>Next ↓</button>
               <span className="muted small">← → step one frame</span>
               <label className="check small push">
+                <input type="checkbox" checked={spotlight} onChange={(e) => setSpotlight(e.target.checked)} /> highlight key (h)
+              </label>
+              <label className="check small">
                 <input type="checkbox" checked={mirrored} onChange={(e) => setMirrored(e.target.checked)} /> mirror
               </label>
             </div>
 
             {current && (
-              <div className="label-card">
-                <p className="small muted">
-                  Press {cursor + 1} of {items.length}
-                  {current.target_char !== undefined && <> · target <kbd>{current.target_char === " " ? "space" : current.target_char}</kbd></>}
-                  {current.expected_finger && <> · expected {FINGER_LABEL[current.expected_finger]}</>}
-                  {current.key_finger && <> · key normally pressed by {FINGER_LABEL[current.key_finger]}</>}
-                </p>
-                <div className="hands">
-                  {[FINGERS.slice(0, 5), FINGERS.slice(5)].map((hand, h) => (
-                    <div key={h} className="hand">
-                      <span className="hand-name small muted">{h === 0 ? "Left hand" : "Right hand"}</span>
-                      {hand.map((f) => (
-                        <button
-                          key={f}
-                          className={`finger ${label?.finger === f ? "chosen" : ""} ${current.key_finger === f ? "suggested" : ""}`}
-                          onClick={() => setLabel({ finger: f, status: "labeled" })}
-                        >
-                          <kbd>{SHORTCUT[f]}</kbd>
-                          <span>{FINGER_LABEL[f].replace(/^(Left|Right) /, "")}</span>
-                        </button>
-                      ))}
+              <div className="press-stack">
+                {items.slice(cursor + 1, cursor + 3).map((i, n) => (
+                  <div key={i} className={`press-card peek peek-${n + 1}`} aria-hidden />
+                ))}
+                <div key={items[cursor]} className={`press-card current ${label ? "decided" : ""}`}>
+                  <div className="press-head">
+                    <div className={`big-key ${current.key.length > 1 ? "wide" : ""}`}>{bigKey(current.key)}</div>
+                    <div className="press-q">
+                      <h3>{mode === "finger" ? <>Which finger pressed <b>{bigKey(current.key)}</b>?</> : <>Fix the points for <b>{bigKey(current.key)}</b></>}</h3>
+                      <p className="small muted">
+                        {current.target_char !== undefined && current.target_char !== current.key
+                          ? <span className="typo">Typo: meant to type <kbd>{bigKey(current.target_char)}</kbd> · </span>
+                          : null}
+                        {current.key_finger ? <>usually {FINGER_LABEL[current.key_finger]} · </> : null}
+                        Look at the glowing key; space replays the press slowly
+                      </p>
                     </div>
-                  ))}
+                    <div className="press-count">
+                      <b>{cursor + 1}</b><span className="muted">/ {items.length}</span>
+                      <span className="small muted">{(current.t_ms / 1000).toFixed(2)} s</span>
+                    </div>
+                  </div>
+                  <div className="hands">
+                    {[FINGERS.slice(0, 5), FINGERS.slice(5)].map((hand, h) => (
+                      <div key={h} className="hand">
+                        <span className="hand-name small muted">{h === 0 ? "← Left hand" : "Right hand →"}</span>
+                        {hand.map((f) => (
+                          <button
+                            key={f}
+                            className={`finger ${label?.finger === f ? "chosen" : ""} ${current.key_finger === f ? "suggested" : ""}`}
+                            onClick={() => setLabel({ finger: f, status: "labeled" }, mode === "finger")}
+                          >
+                            <kbd>{SHORTCUT[f]}</kbd>
+                            <span>{FINGER_LABEL[f].replace(/^(Left|Right) /, "")}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="row small muted">
+                    <button onClick={() => current.key_finger && setLabel({ finger: current.key_finger, status: "labeled" })} disabled={!current.key_finger || mode !== "finger"}>
+                      Accept usual finger (Enter)
+                    </button>
+                    <button className={label?.status === "ambiguous" ? "chosen-btn" : ""} onClick={() => setLabel({ finger: null, status: "ambiguous" })}>
+                      Can't tell (x)
+                    </button>
+                    <button onClick={() => setLabel(null)}>Clear (⌫)</button>
+                  </div>
                 </div>
-                <div className="row small muted">
-                  <button onClick={() => current.key_finger && setLabel({ finger: current.key_finger, status: "labeled" })} disabled={!current.key_finger}>
-                    Accept suggestion (Enter)
-                  </button>
-                  <button className={label?.status === "ambiguous" ? "chosen-btn" : ""} onClick={() => setLabel({ finger: null, status: "ambiguous" })}>
-                    Can't tell (x)
-                  </button>
-                  <button onClick={() => setLabel(null)}>Clear (⌫)</button>
-                </div>
+                {fly && (
+                  <div key={`fly-${fly.id}`} className={`press-card fly fly-${fly.dir}`} aria-hidden>
+                    <div className="press-head">
+                      <div className={`big-key ${fly.key.length > 1 ? "wide" : ""}`}>{fly.key}</div>
+                      <div className="press-q"><h3>{fly.verdict}</h3></div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </>
@@ -464,7 +547,7 @@ export function LabelTool() {
               <div className="field">
                 <span>Model: <span className="small">{modelInfo}</span></span>
                 <label className="filebtn">Load .onnx…<input type="file" accept=".onnx" hidden onChange={(e) => e.target.files?.[0] && pickModel(e.target.files[0])} /></label>
-                <span>Keyboard map: <span className="small">{sessionMap ? `${sessionMap.name} (${sessionMap.keys.length} keys${importedMap ? ", loaded here" : ", from the recording"})` : "none"}</span></span>
+                <span>Keyboard map: <span className="small">{sessionMap ? `${sessionMap.name} (${sessionMap.keys.length} keys${importedMap ? ", loaded or edited here" : ", from the recording"})` : "none"}</span></span>
                 <label className="filebtn">Load keyboard_map.json…<input type="file" accept=".json" hidden onChange={(e) => e.target.files?.[0] && pickMap(e.target.files[0])} /></label>
               </div>
             )}
@@ -494,7 +577,8 @@ export function LabelTool() {
         <details className="small muted">
           <summary>Shortcuts</summary>
           <p>Left hand: a s d f v (pinky→thumb). Right hand: n j k l ; (thumb→pinky).</p>
-          <p>Enter accept suggestion · x can't tell · ⌫ clear · ↑/↓ prev/next · space replay · ←/→ frame step.</p>
+          <p>Enter accept the usual finger · x can't tell · ⌫ clear · ↑/↓ prev/next · space replay · ←/→ frame step · h highlight on/off.</p>
+          <p>The glowing spot is the key's place on the keyboard map. Keys not on the map: click the key in the picture once; Shift+click moves a spot. Those clicks are saved in labels.json.</p>
           <p>Fingertips tab: drag points to fix them · right-click a point = hidden/unsure · finger keys set which finger pressed (no auto-advance) · p put that fingertip on the key · Enter save and next · u unusable frame · m re-run model · ⌫ clear.</p>
         </details>
       </aside>
