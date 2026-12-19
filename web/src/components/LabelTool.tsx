@@ -5,7 +5,8 @@ import { type HandModel, loadModel } from "../lib/handModel";
 import { codeLabel, emptyMap, type KeyboardMap, parseMap, positionsOf } from "../lib/keyboardMap";
 import { downloadBlob, type FrameLog, type KeyEventLog } from "../lib/recorder";
 import { KeypointEditor, type KeypointLabel } from "./KeypointEditor";
-import { KeySpotlight } from "./KeySpotlight";
+import { KeySpotlight, type PlaceMode } from "./KeySpotlight";
+import { type Anchor, alignMap, applySim, halfOf, invertSim } from "../lib/keyboardAlign";
 
 // Home-row shortcuts: left hand a s d f v, right hand n j k l ;
 const SHORTCUT: Record<Finger, string> = {
@@ -78,6 +79,8 @@ export function LabelTool() {
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
   const [videoSize, setVideoSize] = useState(0); // bumps when the video's size is known
   const [spotlight, setSpotlight] = useState(true);
+  // Re-alignment from Shift+clicks: the map before it, and the keys clicked where they really are.
+  const [align, setAlign] = useState<{ base: KeyboardMap; anchors: Anchor[]; prevImported: KeyboardMap | null } | null>(null);
   const [fly, setFly] = useState<Fly | null>(null); // the card that was just decided, swiping away
   const flyTimer = useRef(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -129,6 +132,7 @@ export function LabelTool() {
       setLabels(restored);
       setKpLabels(restoredKp);
       setImportedMap(savedMap);
+      setAlign(null);
       setCursor(0);
       setMirrored(Boolean(meta.preview_mirrored));
       setError(
@@ -255,29 +259,53 @@ export function LabelTool() {
     [cursor, items, move, session],
   );
 
-  /** Mark where the current key is (clicked on the video): edits a copy of the session's map. */
+  /**
+   * A click on the video for the current key (edits a copy of the session's map, saved in labels.json):
+   *  add    – the key wasn't mapped: it's here
+   *  anchor – the key is really here: re-align the whole map (or that half) from all such clicks
+   *  move   – move just this key here
+   */
   const placeKey = useCallback(
-    (x: number, y: number, moveExisting: boolean) => {
+    (x: number, y: number, how: PlaceMode) => {
       const v = videoRef.current;
       if (!current || !v?.videoWidth) return;
-      const base = importedMap ?? (session?.meta.keyboard_map as KeyboardMap | null | undefined) ?? emptyMap(v.videoWidth, v.videoHeight);
+      const metaMap = (session?.meta.keyboard_map as KeyboardMap | null | undefined) ?? null;
+      const base = align?.base ?? importedMap ?? metaMap ?? emptyMap(v.videoWidth, v.videoHeight);
       const kx = (x * base.frame_size[0]) / v.videoWidth;
       const ky = (y * base.frame_size[1]) / v.videoHeight;
+      const hasKey = base.keys.some((k) => k.code === current.code);
+      if (how === "anchor" && hasKey) {
+        const twice = base.keys.filter((k) => k.code === current.code).length > 1;
+        const anchors = [...(align?.anchors ?? []).filter((a) => twice || a.code !== current.code), { code: current.code, x: kx, y: ky }];
+        setAlign({ base, anchors, prevImported: align ? align.prevImported : importedMap });
+        setImportedMap(alignMap(base, anchors).map);
+        return;
+      }
+      // Add or move in the un-aligned map, so later re-alignment clicks still apply to it.
+      let [bx, by] = [kx, ky];
+      if (align) {
+        const t = alignMap(base, align.anchors).fits[halfOf(base, { code: current.code, x: kx, y: ky })];
+        if (t) [bx, by] = applySim(invertSim(t), kx, ky);
+      }
       let keys = [...base.keys];
-      if (moveExisting) {
-        // Move the nearest position of this key (a key can have several, e.g. Space on a split board).
+      if (how === "move") {
+        // The nearest position of this key (a key can have several, e.g. Space on a split board).
         let best = -1;
         let bestD = Infinity;
         keys.forEach((k, i) => {
-          const d = k.code === current.code ? (k.x - kx) ** 2 + (k.y - ky) ** 2 : Infinity;
+          const d = k.code === current.code ? (k.x - bx) ** 2 + (k.y - by) ** 2 : Infinity;
           if (d < bestD) { bestD = d; best = i; }
         });
         if (best >= 0) keys = keys.filter((_, i) => i !== best);
       }
-      keys.push({ code: current.code, x: Math.round(kx), y: Math.round(ky) });
-      setImportedMap({ ...base, keys, updated_at: new Date().toISOString() });
+      keys.push({ code: current.code, x: Math.round(bx), y: Math.round(by) });
+      const nextBase = { ...base, keys, updated_at: new Date().toISOString() };
+      if (align) {
+        setAlign({ ...align, base: nextBase });
+        setImportedMap(alignMap(nextBase, align.anchors).map);
+      } else setImportedMap(nextBase);
     },
-    [current, importedMap, session],
+    [current, importedMap, session, align],
   );
 
   useEffect(() => {
@@ -335,6 +363,7 @@ export function LabelTool() {
   async function pickMap(file: File) {
     try {
       setImportedMap(parseMap(await file.text()));
+      setAlign(null);
     } catch (e) {
       setError(`Could not read ${file.name}: ${(e as Error).message}`);
     }
@@ -446,7 +475,7 @@ export function LabelTool() {
               {current && spotlight && mode === "finger" && !keyMapped && (
                 <div className="video-prompt">
                   Click the <b>{bigKey(current.key)}</b> key in the picture to mark where it is
-                  <span className="small"> (once per key · Shift+click moves it later)</span>
+                  <span className="small"> (once per key)</span>
                 </div>
               )}
             </div>
@@ -479,7 +508,7 @@ export function LabelTool() {
                           ? <span className="typo">Typo: meant to type <kbd>{bigKey(current.target_char)}</kbd> · </span>
                           : null}
                         {current.key_finger ? <>usually {FINGER_LABEL[current.key_finger]} · </> : null}
-                        Look at the glowing key; space replays the press slowly
+                        Spot in the wrong place? Shift+click the real key and the map follows
                       </p>
                     </div>
                     <div className="press-count">
@@ -551,6 +580,15 @@ export function LabelTool() {
                 <label className="filebtn">Load keyboard_map.json…<input type="file" accept=".json" hidden onChange={(e) => e.target.files?.[0] && pickMap(e.target.files[0])} /></label>
               </div>
             )}
+            {align && (
+              <div className="field realign small">
+                <span>
+                  Map re-aligned from {align.anchors.length} click{align.anchors.length === 1 ? "" : "s"}
+                  {align.base.split ? " (each half fitted on its own)" : ""}. Saved in labels.json.
+                </span>
+                <button onClick={() => { setImportedMap(align.prevImported); setAlign(null); }}>Undo re-align</button>
+              </div>
+            )}
             <label className="check small">
               <input type="checkbox" checked={onlyUnlabeled} onChange={(e) => setOnlyUnlabeled(e.target.checked)} /> skip labeled when moving
             </label>
@@ -578,7 +616,7 @@ export function LabelTool() {
           <summary>Shortcuts</summary>
           <p>Left hand: a s d f v (pinky→thumb). Right hand: n j k l ; (thumb→pinky).</p>
           <p>Enter accept the usual finger · x can't tell · ⌫ clear · ↑/↓ prev/next · space replay · ←/→ frame step · h highlight on/off.</p>
-          <p>The glowing spot is the key's place on the keyboard map. Keys not on the map: click the key in the picture once; Shift+click moves a spot. Those clicks are saved in labels.json.</p>
+          <p>The glowing spot is the key's place on the keyboard map. Keys not on the map: click the key in the picture once. Spot off because the keyboard moved: Shift+click where the key really is and the whole map (or that half, for a split map) follows; click 2–3 keys far apart to fix rotation too. Alt+click moves only that key. All of it is saved in labels.json.</p>
           <p>Fingertips tab: drag points to fix them · right-click a point = hidden/unsure · finger keys set which finger pressed (no auto-advance) · p put that fingertip on the key · Enter save and next · u unusable frame · m re-run model · ⌫ clear.</p>
         </details>
       </aside>

@@ -2,6 +2,8 @@ import { useMemo, useRef } from "react";
 import { keyPitch } from "../lib/handPose";
 import { type KeyboardMap, scaledPositions } from "../lib/keyboardMap";
 
+export type PlaceMode = "add" | "anchor" | "move";
+
 type Props = {
   video: HTMLVideoElement | null;
   /** Bumped by the parent when the video's size becomes known. */
@@ -10,8 +12,11 @@ type Props = {
   code: string;
   label: string;
   mirrored: boolean;
-  /** Clicks place the key: a plain click when the key isn't mapped yet, Shift+click moves it. */
-  onPlace?: (x: number, y: number, move: boolean) => void;
+  /**
+   * Clicks on the video: a plain click marks a key that isn't mapped yet, Shift+click re-aligns the map
+   * (the whole keyboard, or that half, follows), Alt+click moves just this key.
+   */
+  onPlace?: (x: number, y: number, how: PlaceMode) => void;
 };
 
 /**
@@ -44,10 +49,12 @@ export function KeySpotlight({ video, videoSize, map, code, label, mirrored, onP
     const svg = svgRef.current;
     const ctm = svg?.getScreenCTM();
     if (!svg || !ctm || !onPlace) return;
-    if (pts.length && !e.shiftKey) return; // already mapped: only Shift+click moves it
+    const how: PlaceMode | null = !pts.length ? "add" : e.shiftKey ? "anchor" : e.altKey ? "move" : null;
+    if (!how) return;
+    e.preventDefault();
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
     if (p.x < 0 || p.y < 0 || p.x > w || p.y > h) return;
-    onPlace(mirrored ? w - p.x : p.x, p.y, e.shiftKey);
+    onPlace(mirrored ? w - p.x : p.x, p.y, how);
   }
 
   return (

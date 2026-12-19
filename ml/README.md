@@ -100,6 +100,31 @@ twice. Frames are written to `data/sessions_frames/` (git-ignored, they show peo
 
 The Colab notebook's section 8 runs all three steps on sessions uploaded to Drive.
 
+### When the keyboard moves
+
+Key positions are camera pixels from when the map was made, so a keyboard (or camera) that moved
+makes them stale. Two ways this is handled:
+
+- **Re-align by hand** (`web/src/lib/keyboardAlign.ts`, same maths in `tbml/align.py`): on the
+  Keyboard page, *Re-align…*, then press a key and click where it is now. One key shifts the map; 2–3
+  keys far apart also fit rotation and scale (least-squares, scale kept within 0.7–1.4). Tick *Split
+  keyboard* and each half is fitted on its own (keys go to the half of the finger that presses them;
+  thumb keys to the nearest half). In the Label tool, Shift+click where the current key really is does
+  the same for one recording (saved in its labels.json); Alt+click moves just that key.
+- **Automatic check** (`tbml/align.py`, run by `autolabel` and `eval`): at each press some fingertip is
+  on the key, so the offset from the mapped key to the fingertips that most presses agree on is how far
+  the keyboard slid (a vote, so the other fingers don't matter; a labelled finger counts 3x). Measured
+  per half of a split map, in windows of `--window` presses (40) so a move mid-session shows up too.
+  Under 0.35 keys: left alone (part of that is just where fingertips sit on a key). Larger and agreed
+  on: the map is shifted. No agreement over 15+ presses: the map doesn't fit there and autolabel skips
+  those presses. The report goes to `data/processed/sessions_<name>_mapcheck.json`; `--no-map-check`
+  turns it off. `eval` never uses the finger labels for this (they are what's scored).
+
+The automatic shift is only good to about 0.2 keys (it includes where fingertips sit on a key), so
+re-aligning by hand still gives better labels; the check is the safety net for when you forget.
+It also needs a decent model: with a weak one, too few presses agree and a correct map can be
+reported as not fitting. Read the map check lines before trusting a run.
+
 ## On a GPU machine
 
 **Google Colab (easiest):** open
