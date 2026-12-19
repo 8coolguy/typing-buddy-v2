@@ -1,15 +1,14 @@
-import type { InferenceSession } from "onnxruntime-web";
 import { useEffect, useRef, useState } from "react";
 import {
-  BONES, FINGER_COLORS, FINGER_NAMES, FINGERTIPS, INPUT_SIZE, type Keypoint, type Roi,
-  clampRoi, fingerOf, handScore, loadModel, roiFromKeypoints, runModel,
+  BONES, FINGER_COLORS, FINGER_NAMES, FINGERTIPS, type BackendPref, type HandModel, type Keypoint, type Roi,
+  clampRoi, fingerOf, getBackendPref, handScore, loadModel, roiFromKeypoints, runModel, setBackendPref,
 } from "../lib/handModel";
 
 const DEFAULT_MODEL = "/models/fingertips.onnx";
 const LOST_AFTER = 8; // frames of low score before a followed box resets to the centre
 
 export function ModelDemo() {
-  const [session, setSession] = useState<InferenceSession | null>(null);
+  const [session, setSession] = useState<HandModel | null>(null);
   const [modelName, setModelName] = useState("");
   const [modelError, setModelError] = useState("");
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -98,15 +97,17 @@ export function ModelDemo() {
 
   // Overlay loop: the <video> shows the camera itself; the canvas on top draws the boxes and keypoints.
   // Each hand has a box that starts at a home position and, with Follow on, tracks its hand within its
-  // own zone (left / right part of the frame) so both boxes can't lock onto the same hand. All boxes
-  // go through the model whenever the previous inference has finished.
+  // own zone (left / right part of the frame) so both boxes can't lock onto the same hand. Whenever the
+  // previous inference has finished, the next hand in turn goes through the model: alternating halves
+  // the cost per frame (each hand updates at half the model rate) instead of running both every frame.
   useEffect(() => {
     if (!stream) return;
     const video = videoRef.current!;
     const canvas = canvasRef.current!;
     const ctx = canvas.getContext("2d")!;
     const crop = document.createElement("canvas");
-    crop.width = crop.height = INPUT_SIZE;
+    const size = session?.size ?? 192;
+    crop.width = crop.height = size;
     const cropCtx = crop.getContext("2d", { willReadFrequently: true })!;
 
     interface Track { box: Roi | null; lost: number; last: { kps: Keypoint[]; roi: Roi } | null }
@@ -117,6 +118,7 @@ export function ModelDemo() {
     let frames = 0;
     let fpsStart = performance.now();
     let lastMs = 0;
+    let turn = 0;
 
     // Zone (allowed x range of the box centre) and home box per hand, in raw video pixels.
     const zones = (n: number, w: number): [number, number][] =>
@@ -130,21 +132,21 @@ export function ModelDemo() {
     const infer = async (rois: Roi[], w: number, h: number) => {
       if (!session) return;
       busy = true;
-      const crops = rois.map((r) => {
-        cropCtx.drawImage(video, r.x, r.y, r.side, r.side, 0, 0, INPUT_SIZE, INPUT_SIZE);
-        return cropCtx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
-      });
+      const i = turn++ % rois.length;
+      const n = rois.length;
+      const r = rois[i];
+      cropCtx.drawImage(video, r.x, r.y, r.side, r.side, 0, 0, size, size);
+      const pixels = cropCtx.getImageData(0, 0, size, size).data;
       const t0 = performance.now();
       try {
-        // One crop per call: in onnxruntime-web (WASM) a batch of 2 measured ~2x slower than two batch-1 runs.
-        const out: Keypoint[][] = [];
-        for (const c of crops) out.push((await runModel(session, [c]))[0]);
+        // Batch 1: in onnxruntime-web (WASM) a batch of 2 measured ~2x slower than two batch-1 runs.
+        const [kps] = await runModel(session, [pixels]);
         lastMs = performance.now() - t0;
-        if (stopped || out.length !== tracks.length) return;
+        if (stopped || n !== tracks.length) return;
         frames++;
         const { follow: on, minConf: thr } = settings.current;
-        const zs = zones(tracks.length, w);
-        out.forEach((kps, i) => {
+        const zs = zones(n, w);
+        {
           const t = tracks[i];
           t.last = { kps, roi: rois[i] };
           const next = on && handScore(kps) >= Math.max(thr, 0.2) ? roiFromKeypoints(kps, rois[i], thr, w, h) : null;
@@ -159,7 +161,7 @@ export function ModelDemo() {
           } else if (++t.lost >= LOST_AFTER || !on) {
             t.box = null;
           }
-        });
+        }
       } finally {
         busy = false;
       }
@@ -208,8 +210,7 @@ export function ModelDemo() {
 
         if (!t.last || handScore(t.last.kps) < thr) return;
         const { kps, roi } = t.last;
-        const s = roi.side / INPUT_SIZE;
-        const pt = (k: Keypoint) => [roi.x + (k.x + 0.5) * s, roi.y + (k.y + 0.5) * s];
+        const pt = (k: Keypoint) => [roi.x + k.x * roi.side, roi.y + k.y * roi.side];
         if (bones) {
           ctx.lineWidth = 3 * scale;
           for (const [a, b] of BONES) {
@@ -289,7 +290,8 @@ export function ModelDemo() {
           {stream && (
             <div className="overlay">
               {session
-                ? `${stats.fps.toFixed(1)} fps · ${stats.ms.toFixed(0)} ms · hand score ${stats.scores.map((x) => x.toFixed(2)).join(" / ")}`
+                ? `${session.backend === "webgpu" ? "GPU" : "CPU"} · ${stats.ms.toFixed(0)} ms/run · ${stats.fps.toFixed(1)} runs/s`
+                  + `${hands === 2 ? ` (each hand ${(stats.fps / 2).toFixed(1)}/s)` : ""} · hand score ${stats.scores.map((x) => x.toFixed(2)).join(" / ")}`
                 : "camera on · no model loaded"}
             </div>
           )}
@@ -312,6 +314,15 @@ export function ModelDemo() {
           </label>
           {modelError && <span className="error small">{modelError}</span>}
         </div>
+        <label className="field">
+          Run the model on{session ? ` (now: ${session.backend === "webgpu" ? "GPU" : "CPU"})` : ""}
+          <select value={getBackendPref()} onChange={(e) => setBackendPref(e.target.value as BackendPref)}>
+            <option value="auto">Auto: GPU if available</option>
+            <option value="webgpu">GPU (WebGPU)</option>
+            <option value="wasm">CPU (WASM)</option>
+          </select>
+          <span className="small">Changing this reloads the page.</span>
+        </label>
 
         <div className="row">
           {stream ? (

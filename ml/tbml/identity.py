@@ -25,8 +25,8 @@ from .sets import get_records
 
 
 @torch.no_grad()
-def predict(model, split: str, limit: int | None, workers: int):
-    ds = HandCropDataset(get_records(split, limit), train=False)
+def predict(model, split: str, limit: int | None, workers: int, size: int = 192):
+    ds = HandCropDataset(get_records(split, limit), input_size=size, train=False)
     hms, gts, ws, boxes = [], [], [], []
     for img, _, w, kps, box, _ in DataLoader(ds, batch_size=64, num_workers=workers):
         hms.append(model(img).numpy().astype(np.float16))  # halves memory; plenty for peak finding
@@ -55,11 +55,12 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     torch.set_num_threads(4)
-    model, _ = load_model(args.checkpoint, torch.device("cpu"))
+    model, ckpt = load_model(args.checkpoint, torch.device("cpu"))
+    size = ckpt.get("size", 192)
     stride = model.stride
 
     # 1. tune on val
-    hm, gt, w, box = predict(model, "val", args.limit, args.workers)
+    hm, gt, w, box = predict(model, "val", args.limit, args.workers, size)
     raw, _ = decode_heatmaps(hm, stride)
     best, best_p = -1.0, ChainParams()
     for beta, ratio, k in itertools.product([0.0, 0.25, 0.5, 1.0, 2.0], [0.6, 0.85, 1.1], [1, 2, 3]):
@@ -74,7 +75,7 @@ def main(argv=None):
     report = {"params": best_p.__dict__, "splits": {}}
     for split in ("val", "test_frei", "test_cmu"):
         if split != "val":
-            hm, gt, w, box = predict(model, split, args.limit, args.workers)
+            hm, gt, w, box = predict(model, split, args.limit, args.workers, size)
         rows = {name: score(c, gt, w, box) for name, c in variants(hm, stride, best_p).items()}
         report["splits"][split] = rows
         print(f"\n{split}")
