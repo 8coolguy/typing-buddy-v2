@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, strFromU8, strToU8, zipSync, type Zippable } from "fflate";
 import { FINGERS, FINGER_LABEL, type Finger } from "../lib/fingers";
 import { type HandModel, loadModel } from "../lib/handModel";
 import { codeLabel, emptyMap, type KeyboardMap, parseMap, positionsOf } from "../lib/keyboardMap";
@@ -86,6 +86,7 @@ export function LabelTool() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const loopRef = useRef<number>(0);
   const listRef = useRef<HTMLOListElement>(null);
+  const zipFilesRef = useRef<Record<string, Uint8Array> | null>(null); // the opened zip, for re-export
 
   // Indexes into session.events of the key presses to label.
   const items = useMemo(
@@ -114,6 +115,7 @@ export function LabelTool() {
       const keys = JSON.parse(strFromU8(files[keysPath]));
       const meta = JSON.parse(strFromU8(files[metaPath]));
       if (session) URL.revokeObjectURL(session.videoUrl);
+      zipFilesRef.current = files;
       const type = videoPath.endsWith("mp4") ? "video/mp4" : "video/webm";
       const id = String(meta.session_id ?? keys.session_id ?? file.name);
 
@@ -386,7 +388,23 @@ export function LabelTool() {
 
   function exportLabels() {
     const f = buildLabelsFile();
-    if (f) downloadBlob(new Blob([JSON.stringify(f, null, 2)], { type: "application/json" }), "labels.json");
+    if (f) downloadBlob(new Blob([JSON.stringify(f, null, 2)], { type: "application/json" }), `${f.session_id}.labels.json`);
+  }
+
+  /** The session zip again, with labels.json inside next to meta.json (replacing an older one). */
+  function exportZip() {
+    const f = buildLabelsFile();
+    const files = zipFilesRef.current;
+    if (!f || !files) return;
+    const metaPath = Object.keys(files).find((p) => p === "meta.json" || p.endsWith("/meta.json")) ?? "meta.json";
+    const dir = metaPath.slice(0, metaPath.length - "meta.json".length);
+    const out: Zippable = {};
+    for (const [p, data] of Object.entries(files)) {
+      if (p.endsWith("/") || p === `${dir}labels.json`) continue;
+      out[p] = [data, { level: /\.(webm|mp4)$/.test(p) ? 0 : 6 }]; // video is already compressed
+    }
+    out[`${dir}labels.json`] = strToU8(JSON.stringify(f, null, 2));
+    downloadBlob(new Blob([zipSync(out).slice().buffer], { type: "application/zip" }), `${f.session_id}.zip`);
   }
 
   const label = current && items.length ? labels[items[cursor]] : undefined;
@@ -412,7 +430,8 @@ export function LabelTool() {
               {session ? "Open another zip" : "Open session zip"}
               <input type="file" accept=".zip" onChange={(e) => e.target.files?.[0] && openZip(e.target.files[0])} />
             </label>
-            {session && <button className="primary" onClick={exportLabels}>Export labels.json</button>}
+            {session && <button className="primary" onClick={exportZip} title="The recording with labels.json inside: upload this">Download zip with labels</button>}
+            {session && <button onClick={exportLabels}>labels.json only</button>}
           </div>
         </header>
         {error && <p className="error">{error}</p>}
@@ -422,7 +441,7 @@ export function LabelTool() {
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) void openZip(f); }}>
             <p>Drop a session zip recorded on the typing page.</p>
-            <p className="muted small">Labels autosave in this browser and export as <code>labels.json</code>. Put it next to <code>keystrokes.json</code> in <code>ml/data/sessions/&lt;id&gt;/</code>.</p>
+            <p className="muted small">Labels autosave in this browser: reopen the same zip any time to continue. <b>Download zip with labels</b> saves the recording again with <code>labels.json</code> inside; upload that zip (it replaces the original) to <code>MyDrive/typing-buddy/sessions/</code>.</p>
           </div>
         )}
 

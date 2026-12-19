@@ -87,7 +87,10 @@ def load_session(path: str | Path, keyboard_map: dict | None = None) -> Session:
         root = path
     meta = json.loads((root / "meta.json").read_text())
     keys = json.loads((root / "keystrokes.json").read_text())
-    labels = json.loads((root / "labels.json").read_text()) if (root / "labels.json").exists() else None
+    labels_path = root / "labels.json"
+    if not labels_path.exists():  # a loose "<session id>.labels.json" (Label tool export) next to the zip/folder
+        labels_path = next((p for p in (path.with_name(f"{path.stem}.labels.json"), path.parent / f"{path.name}.labels.json") if p.exists()), labels_path)
+    labels = json.loads(labels_path.read_text()) if labels_path.exists() else None
     video = next(p for p in (root / "video.webm", root / "video.mp4") if p.exists())
     kmap = keyboard_map or (labels or {}).get("keyboard_map") or meta.get("keyboard_map")
     if int(meta.get("schema_version", 1)) < 2:
