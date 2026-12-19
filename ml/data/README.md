@@ -201,8 +201,11 @@ keystroke log. Plan:
 1. **Layout:** `data/sessions/<session_id>/{video.webm, keystrokes.json, meta.json}`. This path
    is git-ignored because the videos show real people.
 2. **What the JSON needs** (agree on this with the web app):
-   - Per key event: `key`, `code`, `type` (down/up), and `t_ms` on the same clock as the video.
-     Record `performance.now()` at `MediaRecorder.start()` and store the offset.
+   - Per key event: `key`, `code`, `type` (down/up), and `t_ms` on the same clock as the video:
+     video time in seconds = `t_ms / 1000`. Since schema v2, `t_ms = 0` is the capture time of the
+     first frame captured after `MediaRecorder.start()`, which is the video's first frame (checked to
+     within 1 ms with a frame-counter camera: `web/tests/sync`). Schema v1 measured from the
+     recorder's `start` event instead, which made the video lag the key log by about 50-60 ms.
    - The expected finger and hand for each key under the chosen layout.
    - Session-level: camera resolution and fps, whether the preview or recording is mirrored,
      keyboard layout, camera placement (top-down / front), and a participant id.

@@ -5,13 +5,15 @@ import { zipSync, strToU8 } from "fflate";
 import type { Finger } from "./fingers";
 import type { Quote } from "./quotes";
 
-export const SCHEMA_VERSION = 1;
+// v2: t_ms zero is the capture time of the first frame in the video (was MediaRecorder's 'start'
+// event, which fires ~50-60 ms after that frame, so v1 video lagged the key log by that much).
+export const SCHEMA_VERSION = 2;
 
 export type KeyEventLog = {
   type: "down" | "up";
   key: string;
   code: string;
-  /** ms since MediaRecorder started; same clock as the video (KeyboardEvent.timeStamp based). */
+  /** ms since the first video frame was captured, so video time (s) = t_ms / 1000. */
   t_ms: number;
   repeat: boolean;
   shift: boolean;
@@ -58,6 +60,8 @@ export class SessionRecorder {
   private recorder: MediaRecorder;
   private chunks: Blob[] = [];
   private startPerf = 0;
+  private startCallPerf = 0;
+  private firstFramePerf = 0; // captureTime of the first frame after start(): video time 0
   private startEpoch = 0;
   private started: Promise<void>;
   private keys: KeyEventLog[] = [];
@@ -89,8 +93,9 @@ export class SessionRecorder {
         resolve();
       };
     });
-    this.recorder.start(1000);
     this.watchFrames();
+    this.startCallPerf = performance.now();
+    this.recorder.start(1000);
   }
 
   ready() {
@@ -98,22 +103,20 @@ export class SessionRecorder {
   }
 
   get isRecording() {
-    return this.startPerf > 0 && !this.stopped;
+    return this.startCallPerf > 0 && !this.stopped;
   }
 
   private watchFrames() {
     if (!("requestVideoFrameCallback" in HTMLVideoElement.prototype)) return;
     const onFrame: VideoFrameRequestCallback = (now, md) => {
       if (this.stopped) return;
-      if (this.startPerf > 0) {
-        const t = (md.captureTime ?? md.expectedDisplayTime ?? now) - this.startPerf;
-        if (t >= 0) {
-          this.frames.push({
-            t_ms: round(t),
-            media_time_s: md.mediaTime,
-            presented_frames: md.presentedFrames,
-          });
-        }
+      // Times are kept as raw performance.now values and shifted to video time when packaging.
+      const t = md.captureTime ?? md.expectedDisplayTime ?? now;
+      if (this.startCallPerf > 0 && t >= this.startCallPerf) {
+        // MediaRecorder's first frame is the first one captured after start() (measured to <1 ms
+        // with a frame-counter camera), so its capture time is video time 0.
+        if (!this.firstFramePerf) this.firstFramePerf = t;
+        this.frames.push({ t_ms: t, media_time_s: md.mediaTime, presented_frames: md.presentedFrames });
       }
       this.frameHandle = this.video.requestVideoFrameCallback(onFrame);
     };
@@ -127,7 +130,7 @@ export class SessionRecorder {
       type: e.type === "keyup" ? "up" : "down",
       key: e.key,
       code: e.code,
-      t_ms: round(e.timeStamp - this.startPerf),
+      t_ms: e.timeStamp,
       repeat: e.repeat,
       shift: e.shiftKey,
       ...extra,
@@ -145,6 +148,13 @@ export class SessionRecorder {
     this.recorder.stop();
     await done;
     if (!result) return null;
+
+    // Video time 0 = capture of the first recorded frame; fall back to the start() call if no
+    // frame callback arrived (browsers without requestVideoFrameCallback).
+    const zero = this.firstFramePerf || this.startCallPerf;
+    const zeroSource = this.firstFramePerf ? "first_frame_capture_time" : "media_recorder_start_call";
+    const keys = this.keys.map((k) => ({ ...k, t_ms: round(k.t_ms - zero) }));
+    const frames = this.frames.map((f) => ({ ...f, t_ms: round(f.t_ms - zero) }));
 
     const video = new Blob(this.chunks, { type: this.mimeType || "video/webm" });
     const track = this.stream.getVideoTracks()[0];
@@ -171,7 +181,8 @@ export class SessionRecorder {
       recording_mirrored: false,
       video_file: `video.${ext}`,
       video_mime_type: this.mimeType,
-      clock: "t_ms values are ms since MediaRecorder 'start' (performance.now clock); video time 0 ~= t_ms 0",
+      clock: "t_ms = ms since the capture of the first video frame (performance.now clock), so video time in s = t_ms / 1000",
+      time_zero: zeroSource,
       quote: { id: this.quote.id, text: this.quote.text, author: this.quote.author },
       result,
       user_agent: navigator.userAgent,
@@ -181,7 +192,7 @@ export class SessionRecorder {
     const zipped = zipSync({
       [this.id]: {
         [`video.${ext}`]: [new Uint8Array(await video.arrayBuffer()), { level: 0 }],
-        "keystrokes.json": strToU8(JSON.stringify({ session_id: this.id, events: this.keys, frames: this.frames })),
+        "keystrokes.json": strToU8(JSON.stringify({ session_id: this.id, events: keys, frames })),
         "meta.json": strToU8(JSON.stringify(metaJson, null, 2)),
       },
     });

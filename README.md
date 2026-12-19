@@ -26,7 +26,8 @@ Typing: just start typing. `Esc` picks a new quote; `Enter` after finishing goes
 2. Each quote is recorded from the moment it appears until 0.5 s after the last key.
 3. Download the session zip and unzip it into `ml/data/sessions/` (git-ignored). Each session has:
    - `video.webm` – raw (unmirrored) camera video
-   - `keystrokes.json` – every keydown/keyup with `t_ms` on the video clock, the target
+   - `keystrokes.json` – every keydown/keyup with `t_ms` on the video clock (video time = `t_ms / 1000`,
+     accurate to about 1 ms; see `web/tests/sync`), the target
      character, expected finger, the finger that owns the pressed key, and correctness; plus
      per-frame timestamps from `requestVideoFrameCallback` for frame/key alignment
    - `meta.json` – camera settings, placement, participant, quote, result

@@ -99,6 +99,12 @@ export function LabelTool() {
       setLabels(restored);
       setCursor(0);
       setMirrored(Boolean(meta.preview_mirrored));
+      setError(
+        Number(meta.schema_version) < 2
+          ? "This session was recorded before the timing fix (schema v1): its video lags the key times by about "
+            + "50-60 ms, so each press may show a frame or three early. Re-record if timing matters."
+          : "",
+      );
       setSession({
         id,
         videoUrl: URL.createObjectURL(new Blob([files[videoPath].slice().buffer], { type })),
