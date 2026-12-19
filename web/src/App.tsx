@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CameraPanel } from "./components/CameraPanel";
-import { CODE_TO_FINGER, FINGER_LABEL, expectedFinger, expectedShift } from "./lib/fingers";
+import { FINGER_LABEL, expectedFinger, expectedShift, fingerForCode } from "./lib/fingers";
 import { loadQuotes, pickQuote, type LengthFilter, type Quote } from "./lib/quotes";
 import { SessionRecorder, downloadBlob, type RecordedSession, type SessionMeta } from "./lib/recorder";
 
@@ -138,13 +138,13 @@ export default function App() {
 
       if (e.key === "Backspace") {
         e.preventDefault();
-        rec?.logKey(e, { target_index: t.typed.length - 1, key_finger: CODE_TO_FINGER[e.code] ?? null });
+        rec?.logKey(e, { target_index: t.typed.length - 1, key_finger: fingerForCode(e.code) });
         if (t.typed.length) setTyping({ ...t, typed: t.typed.slice(0, -1) });
         return;
       }
 
       if (e.key.length !== 1) {
-        rec?.logKey(e, { key_finger: CODE_TO_FINGER[e.code] ?? null }); // Shift, etc.
+        rec?.logKey(e, { key_finger: fingerForCode(e.code) }); // Shift, etc.
         return;
       }
 
@@ -157,7 +157,7 @@ export default function App() {
         target_char: target,
         expected_finger: expectedFinger(target),
         expected_shift: expectedShift(target),
-        key_finger: CODE_TO_FINGER[e.code] ?? null,
+        key_finger: fingerForCode(e.code),
         correct,
       });
 

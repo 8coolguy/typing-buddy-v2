@@ -3,6 +3,7 @@
   uv run python -m tbml.train --name smoke --train-limit 2000 --epochs 1   # pipeline check
   uv run python -m tbml.train --name base --epochs 40 --batch 64            # real run (GPU)
   uv run python -m tbml.train --name base --epochs 40 --batch 64 --resume   # continue after a disconnect
+  uv run python -m tbml.train --name ft --init runs/base/best.pt --extra mine --epochs 3 --lr 2e-4  # fine-tune
 
 --resume continues from runs/<name>/last.pt (saved after every epoch and when --max-minutes
 stops a run), restoring the model, optimizer, LR schedule, step and best score. Keep --epochs,
@@ -22,7 +23,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from .data import ML_ROOT, HandCropDataset, decode_heatmaps
+from .data import ML_ROOT, HandCropDataset, decode_heatmaps, load_jsonl
 from .metrics import KeypointMeter
 from .model import HeatmapNet, heatmap_loss
 from .sets import get_records
@@ -58,7 +59,13 @@ def _worker_init(_):
 
 
 def make_loader(split: str, args, train: bool, limit: int | None) -> DataLoader:
-    ds = HandCropDataset(get_records(split, limit, seed=args.seed), input_size=args.size, sigma=args.sigma, train=train)
+    recs = get_records(split, limit, seed=args.seed)
+    if train:
+        for name in args.extra:  # our own typing sessions (tbml.sessions autolabel), repeated to matter
+            extra = load_jsonl(ML_ROOT / "data" / "processed" / f"sessions_{name}.jsonl")
+            print(f"+ sessions_{name}: {len(extra)} hands x {args.extra_repeat}")
+            recs = recs + extra * args.extra_repeat
+    ds = HandCropDataset(recs, input_size=args.size, sigma=args.sigma, train=train)
     return DataLoader(
         ds, batch_size=args.batch, shuffle=train, num_workers=args.workers, drop_last=train,
         persistent_workers=args.workers > 0, pin_memory=torch.cuda.is_available(), worker_init_fn=_worker_init,
@@ -84,6 +91,10 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--threads", type=int, default=None, help="torch CPU threads for the model")
     p.add_argument("--resume", action="store_true", help="continue from runs/<name>/last.pt if it exists")
+    p.add_argument("--init", help="start from this checkpoint's weights (fine-tuning), e.g. runs/colab_large/best.pt")
+    p.add_argument("--extra", action="append", default=[], metavar="NAME",
+                   help="also train on data/processed/sessions_NAME.jsonl (repeatable)")
+    p.add_argument("--extra-repeat", type=int, default=20, help="how many times each session hand is repeated per epoch")
     args = p.parse_args(argv)
 
     torch.manual_seed(args.seed)
@@ -96,7 +107,13 @@ def main(argv=None):
 
     train_loader = make_loader("train", args, True, args.train_limit)
     val_loader = make_loader("val", args, False, args.val_limit)
-    model = HeatmapNet(args.backbone, pretrained=not args.no_pretrained).to(device)
+    model = HeatmapNet(args.backbone, pretrained=not args.no_pretrained and not args.init).to(device)
+    if args.init and not (args.resume and (run / "last.pt").exists()):
+        init = torch.load(args.init, map_location=device, weights_only=False)
+        if init["backbone"] != args.backbone:
+            raise SystemExit(f"--init is a {init['backbone']} checkpoint but --backbone is {args.backbone}")
+        model.load_state_dict(init["model"])
+        print(f"initialised from {args.init}")
     n_params = sum(p.numel() for p in model.parameters())
     print(f"device={device} params={n_params / 1e6:.2f}M train={len(train_loader.dataset)} val={len(val_loader.dataset)}")
 

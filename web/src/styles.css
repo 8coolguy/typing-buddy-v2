@@ -119,3 +119,9 @@ details summary { cursor: pointer; }
 .legend { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .swatch { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.map-canvas { cursor: crosshair; touch-action: none; }
+.missing { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.kp-canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; touch-action: none; cursor: crosshair; }
+.kp-bar { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; gap: 14px; align-items: center; background: rgba(0, 0, 0, 0.65); padding: 5px 10px; border-radius: 8px; }
+.kp-bar span { margin-right: auto; }
+.tabs a { cursor: pointer; }

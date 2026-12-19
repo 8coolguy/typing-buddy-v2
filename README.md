@@ -20,6 +20,16 @@ npm run dev
 
 Typing: just start typing. `Esc` picks a new quote; `Enter` after finishing goes to the next one.
 
+### Mapping your keyboard (any layout, including split)
+
+Open the **Keyboard** tab with the camera where you'll record. Press a key, then click its centre in
+the picture; drag a dot to move it. Map the keys you type with on every part of the keyboard (both
+halves of a split board, thumb keys). Tick "Add as another position" for a key that sends the same
+code from two places (e.g. Space on both thumbs). Select a dot to change which finger should press it:
+the Type page then expects that finger. The map is saved in the browser and into every session
+recorded afterwards (`meta.json` `keyboard_map`); export it as `keyboard_map.json` to reuse. Remap
+whenever the camera or keyboard moves: positions are in camera pixels.
+
 ### Recording sessions for training/testing
 
 1. Turn the camera on, tick **Record each quote**, set a participant ID and camera placement.
@@ -52,6 +62,15 @@ the browser. **Export labels.json** and put it next to `keystrokes.json` in the 
 
 Video never leaves the browser unless you download it. Get consent before recording anyone
 else (see the consent notes in `ml/data/README.md`).
+
+### Correcting fingertips (training labels)
+
+In the Label tool's **Fingertips** tab the model's 21 points per hand are drawn on each key-press
+frame. Drag wrong points; right-click a point to mark it hidden or unsure. Press the finger key
+(`a s d f v` / `n j k l ;`) for the finger that actually pressed, then `p` to put that fingertip on
+the key (needs a keyboard map), `Enter` to save and move on, `u` for an unusable frame, `m` to re-run
+the model. Corrections are saved in `labels.json` under `keypoints` (schema 2). `ml/README.md`
+("Your own typing sessions") turns sessions into training labels and measures the real score.
 
 ## Try the model live
 

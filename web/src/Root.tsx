@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 import App from "./App";
 import { LabelTool } from "./components/LabelTool";
+import { KeyboardMapper } from "./components/KeyboardMapper";
 import { ModelDemo } from "./components/ModelDemo";
+import { applyFingerOverrides, loadMap } from "./lib/keyboardMap";
 
-const PAGES = { type: "Type", label: "Label", model: "Model" } as const;
+applyFingerOverrides(loadMap()); // expected fingers follow a custom keyboard map
+
+const PAGES = { type: "Type", keyboard: "Keyboard", label: "Label", model: "Model" } as const;
 type Page = keyof typeof PAGES;
 
 function pageFromHash(): Page {
@@ -30,7 +34,7 @@ export default function Root() {
           ))}
         </nav>
       </header>
-      {page === "type" ? <App /> : page === "label" ? <LabelTool /> : <ModelDemo />}
+      {page === "type" ? <App /> : page === "keyboard" ? <KeyboardMapper /> : page === "label" ? <LabelTool /> : <ModelDemo />}
     </div>
   );
 }

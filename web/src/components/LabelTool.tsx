@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { unzipSync, strFromU8 } from "fflate";
 import { FINGERS, FINGER_LABEL, type Finger } from "../lib/fingers";
+import { type HandModel, loadModel } from "../lib/handModel";
+import { type KeyboardMap, parseMap } from "../lib/keyboardMap";
 import { downloadBlob, type FrameLog, type KeyEventLog } from "../lib/recorder";
+import { KeypointEditor, type KeypointLabel } from "./KeypointEditor";
 
 // Home-row shortcuts: left hand a s d f v, right hand n j k l ;
 const SHORTCUT: Record<Finger, string> = {
@@ -12,7 +15,7 @@ const KEY_TO_FINGER = Object.fromEntries(Object.entries(SHORTCUT).map(([f, k]) =
 
 type Label = { finger: Finger | null; status: "labeled" | "ambiguous" };
 type LabelsFile = {
-  schema_version: 1;
+  schema_version: 1 | 2; // 2 adds `keypoints` and `keyboard_map`
   session_id: string;
   labeler: string;
   updated_at: string;
@@ -26,6 +29,9 @@ type LabelsFile = {
     expected_finger: Finger | null;
     key_finger: Finger | null;
   }>;
+  keypoints?: Array<KeypointLabel & { event_index: number; t_ms: number; code: string }>;
+  /** Only when the map was loaded in the Label tool (sessions recorded with a map carry it in meta.json). */
+  keyboard_map?: KeyboardMap | null;
 };
 
 type Session = {
@@ -56,7 +62,14 @@ export function LabelTool() {
   const [labeler, setLabeler] = useState(() => localStorage.getItem("tb2-labeler") ?? "");
   const [mirrored, setMirrored] = useState(false);
   const [onlyUnlabeled, setOnlyUnlabeled] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const [mode, setMode] = useState<"finger" | "keypoints">("finger");
+  const [kpLabels, setKpLabels] = useState<Record<number, KeypointLabel>>({});
+  const [model, setModel] = useState<HandModel | null>(null);
+  const [modelInfo, setModelInfo] = useState("");
+  const [importedMap, setImportedMap] = useState<KeyboardMap | null>(null);
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const [videoSize, setVideoSize] = useState(0); // bumps when the video's size is known
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const loopRef = useRef<number>(0);
   const listRef = useRef<HTMLOListElement>(null);
 
@@ -66,7 +79,8 @@ export function LabelTool() {
     [session],
   );
   const current = session && items.length ? session.events[items[cursor]] : null;
-  const doneCount = items.filter((i) => labels[i]).length;
+  const doneCount = items.filter((i) => (mode === "finger" ? labels[i] : kpLabels[i])).length;
+  const sessionMap = importedMap ?? ((session?.meta.keyboard_map as KeyboardMap | null | undefined) ?? null);
 
   const frameStepMs = useMemo(() => {
     const f = session?.frames ?? [];
@@ -91,12 +105,19 @@ export function LabelTool() {
 
       // Resume order: labels.json in the zip, then this browser's autosave.
       const restored: Record<number, Label> = {};
+      const restoredKp: Record<number, KeypointLabel> = {};
       const labelsPath = find("labels.json");
       const saved = labelsPath ? strFromU8(files[labelsPath]) : localStorage.getItem(storageKey(id));
+      let savedMap: KeyboardMap | null = null;
       if (saved) {
-        for (const l of (JSON.parse(saved) as LabelsFile).labels) restored[l.event_index] = { finger: l.finger, status: l.status };
+        const f = JSON.parse(saved) as LabelsFile;
+        for (const l of f.labels) restored[l.event_index] = { finger: l.finger, status: l.status };
+        for (const k of f.keypoints ?? []) restoredKp[k.event_index] = k;
+        savedMap = f.keyboard_map ?? null;
       }
       setLabels(restored);
+      setKpLabels(restoredKp);
+      setImportedMap(savedMap);
       setCursor(0);
       setMirrored(Boolean(meta.preview_mirrored));
       setError(
@@ -120,7 +141,7 @@ export function LabelTool() {
   const buildLabelsFile = useCallback((): LabelsFile | null => {
     if (!session) return null;
     return {
-      schema_version: 1,
+      schema_version: 2,
       session_id: session.id,
       labeler: labeler || "anonymous",
       updated_at: new Date().toISOString(),
@@ -139,8 +160,12 @@ export function LabelTool() {
           };
         })
         .sort((a, b) => a.event_index - b.event_index),
+      keypoints: Object.entries(kpLabels)
+        .map(([i, k]) => ({ event_index: Number(i), t_ms: session.events[Number(i)].t_ms, code: session.events[Number(i)].code, ...k }))
+        .sort((a, b) => a.event_index - b.event_index),
+      keyboard_map: importedMap,
     };
-  }, [session, labels, labeler]);
+  }, [session, labels, labeler, kpLabels, importedMap]);
 
   // Autosave so a reload doesn't lose work.
   useEffect(() => {
@@ -198,7 +223,7 @@ export function LabelTool() {
   );
 
   const setLabel = useCallback(
-    (label: Label | null) => {
+    (label: Label | null, advance = true) => {
       if (!items.length) return;
       const idx = items[cursor];
       setLabels((all) => {
@@ -207,7 +232,7 @@ export function LabelTool() {
         else delete next[idx];
         return next;
       });
-      if (label) move(1);
+      if (label && advance) move(1);
     },
     [cursor, items, move],
   );
@@ -220,7 +245,9 @@ export function LabelTool() {
       const k = e.key.toLowerCase();
       const v = videoRef.current;
       let handled = true;
-      if (k in KEY_TO_FINGER) setLabel({ finger: KEY_TO_FINGER[k], status: "labeled" });
+      const kp = mode === "keypoints"; // Enter / x / ⌫ belong to the keypoint editor there
+      if (kp && ["enter", "x", "backspace", "delete"].includes(k)) return;
+      if (k in KEY_TO_FINGER) setLabel({ finger: KEY_TO_FINGER[k], status: "labeled" }, !kp);
       else if (k === "enter" && current?.key_finger) setLabel({ finger: current.key_finger, status: "labeled" });
       else if (k === "x") setLabel({ finger: null, status: "ambiguous" });
       else if (k === "backspace" || k === "delete") setLabel(null);
@@ -234,7 +261,55 @@ export function LabelTool() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [session, current, setLabel, move, replay, seek, frameStepMs]);
+  }, [session, current, setLabel, move, replay, seek, frameStepMs, mode]);
+
+  const videoCallbackRef = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    setVideoEl(el);
+  }, []);
+
+  /** Switch mode; the Fingertips mode needs the model, so load the bundled one the first time. */
+  function switchMode(m: "finger" | "keypoints") {
+    setMode(m);
+    if (m !== "keypoints" || model) return;
+    setModelInfo("loading the bundled model…");
+    loadModel("/models/fingertips.onnx")
+      .then((x) => { setModel(x); setModelInfo(`fingertips.onnx (bundled, ${x.backend === "webgpu" ? "GPU" : "CPU"})`); })
+      .catch(() => setModelInfo("no bundled model: load an .onnx"));
+  }
+
+  async function pickModel(file: File) {
+    try {
+      const m = await loadModel(await file.arrayBuffer());
+      setModel(m);
+      setModelInfo(`${file.name} (${m.backend === "webgpu" ? "GPU" : "CPU"})`);
+    } catch (e) {
+      setModelInfo(`could not load ${file.name}: ${(e as Error).message}`);
+    }
+  }
+
+  async function pickMap(file: File) {
+    try {
+      setImportedMap(parseMap(await file.text()));
+    } catch (e) {
+      setError(`Could not read ${file.name}: ${(e as Error).message}`);
+    }
+  }
+
+  const saveKeypoints = useCallback(
+    (k: KeypointLabel | null) => {
+      if (!items.length) return;
+      const idx = items[cursor];
+      setKpLabels((all) => {
+        const next = { ...all };
+        if (k) next[idx] = k;
+        else delete next[idx];
+        return next;
+      });
+      if (k) move(1);
+    },
+    [cursor, items, move],
+  );
 
   function exportLabels() {
     const f = buildLabelsFile();
@@ -253,6 +328,12 @@ export function LabelTool() {
         <header className="panel-head">
           <h2>{session ? `Session ${session.id}` : "Label key presses"}</h2>
           <div className="row">
+            {session && (
+              <div className="tabs">
+                <a className={mode === "finger" ? "active" : ""} onClick={() => switchMode("finger")}>Fingers</a>
+                <a className={mode === "keypoints" ? "active" : ""} onClick={() => switchMode("keypoints")}>Fingertips</a>
+              </div>
+            )}
             <label className="filebtn">
               {session ? "Open another zip" : "Open session zip"}
               <input type="file" accept=".zip" onChange={(e) => e.target.files?.[0] && openZip(e.target.files[0])} />
@@ -275,12 +356,13 @@ export function LabelTool() {
           <>
             <div className="label-video">
               <video
-                ref={videoRef}
+                ref={videoCallbackRef}
                 src={session.videoUrl}
                 muted
                 playsInline
                 className={mirrored ? "mirrored" : ""}
                 onLoadedMetadata={(e) => {
+                  setVideoSize((n) => n + 1);
                   // MediaRecorder WebM has no duration until we seek past the end once.
                   const v = e.currentTarget;
                   if (!Number.isFinite(v.duration)) {
@@ -289,6 +371,22 @@ export function LabelTool() {
                   } else if (current) seek(current.t_ms);
                 }}
               />
+              {current && mode === "keypoints" && (
+                <KeypointEditor
+                  key={`${items[cursor]}:${videoSize}`}
+                  video={videoEl}
+                  eventIndex={items[cursor]}
+                  tMs={current.t_ms}
+                  code={current.code}
+                  fingerLabel={labels[items[cursor]]?.finger ?? null}
+                  map={sessionMap}
+                  rawLeftIsUserRight={Boolean(session.meta.preview_mirrored)}
+                  mirrored={mirrored}
+                  model={model}
+                  saved={kpLabels[items[cursor]]}
+                  onSave={saveKeypoints}
+                />
+              )}
               {current && (
                 <div className="overlay">
                   <kbd>{current.key === " " ? "space" : current.key}</kbd>
@@ -358,8 +456,18 @@ export function LabelTool() {
               <div style={{ width: `${items.length ? (doneCount / items.length) * 100 : 0}%` }} />
             </div>
             <p className="small muted">
-              {doneCount}/{items.length} labeled · {mismatches} not the usual finger
+              {mode === "finger"
+                ? `${doneCount}/${items.length} labeled · ${mismatches} not the usual finger`
+                : `${doneCount}/${items.length} frames corrected`}
             </p>
+            {mode === "keypoints" && (
+              <div className="field">
+                <span>Model: <span className="small">{modelInfo}</span></span>
+                <label className="filebtn">Load .onnx…<input type="file" accept=".onnx" hidden onChange={(e) => e.target.files?.[0] && pickModel(e.target.files[0])} /></label>
+                <span>Keyboard map: <span className="small">{sessionMap ? `${sessionMap.name} (${sessionMap.keys.length} keys${importedMap ? ", loaded here" : ", from the recording"})` : "none"}</span></span>
+                <label className="filebtn">Load keyboard_map.json…<input type="file" accept=".json" hidden onChange={(e) => e.target.files?.[0] && pickMap(e.target.files[0])} /></label>
+              </div>
+            )}
             <label className="check small">
               <input type="checkbox" checked={onlyUnlabeled} onChange={(e) => setOnlyUnlabeled(e.target.checked)} /> skip labeled when moving
             </label>
@@ -373,7 +481,9 @@ export function LabelTool() {
                     <kbd>{keyName(e.key)}</kbd>
                     <span className="muted small">{(e.t_ms / 1000).toFixed(2)}s</span>
                     <span className={`tag ${off ? "off" : ""}`}>
-                      {l ? (l.status === "ambiguous" ? "?" : l.finger) : "—"}
+                      {mode === "keypoints"
+                        ? (kpLabels[i] ? (kpLabels[i].status === "ok" ? "✓ pts" : "✗") : "—") + (l?.finger ? ` ${l.finger}` : "")
+                        : l ? (l.status === "ambiguous" ? "?" : l.finger) : "—"}
                     </span>
                   </li>
                 );
@@ -385,6 +495,7 @@ export function LabelTool() {
           <summary>Shortcuts</summary>
           <p>Left hand: a s d f v (pinky→thumb). Right hand: n j k l ; (thumb→pinky).</p>
           <p>Enter accept suggestion · x can't tell · ⌫ clear · ↑/↓ prev/next · space replay · ←/→ frame step.</p>
+          <p>Fingertips tab: drag points to fix them · right-click a point = hidden/unsure · finger keys set which finger pressed (no auto-advance) · p put that fingertip on the key · Enter save and next · u unusable frame · m re-run model · ⌫ clear.</p>
         </details>
       </aside>
     </main>

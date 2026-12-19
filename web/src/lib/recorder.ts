@@ -3,6 +3,7 @@
 // Layout matches ml/data/README.md ("Our own typing sessions").
 import { zipSync, strToU8 } from "fflate";
 import type { Finger } from "./fingers";
+import { loadMap } from "./keyboardMap";
 import type { Quote } from "./quotes";
 
 // v2: t_ms zero is the capture time of the first frame in the video (was MediaRecorder's 'start'
@@ -183,6 +184,8 @@ export class SessionRecorder {
       video_mime_type: this.mimeType,
       clock: "t_ms = ms since the capture of the first video frame (performance.now clock), so video time in s = t_ms / 1000",
       time_zero: zeroSource,
+      // Where each key is in this camera view (Keyboard page), if one was made; null otherwise.
+      keyboard_map: loadMap(),
       quote: { id: this.quote.id, text: this.quote.text, author: this.quote.author },
       result,
       user_agent: navigator.userAgent,

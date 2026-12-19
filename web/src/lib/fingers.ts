@@ -31,6 +31,17 @@ export const CODE_TO_FINGER: Record<string, Finger> = Object.fromEntries(
   rows.flatMap(([finger, codes]) => codes.map((c) => [c, finger])),
 );
 
+// Per-key finger reassignments from the active keyboard map (split / custom keyboards, or a
+// personal convention). Set by keyboardMap.ts; empty means the standard touch-typing map.
+let overrides: Record<string, Finger> = {};
+export function setFingerOverrides(o: Record<string, Finger>) {
+  overrides = o;
+}
+/** Finger that should press the physical key `code` (overrides first, then the standard map). */
+export function fingerForCode(code: string): Finger | null {
+  return overrides[code] ?? CODE_TO_FINGER[code] ?? null;
+}
+
 // Character -> physical key + whether Shift is needed (US QWERTY).
 const SHIFTED: Record<string, string> = {
   "~": "`", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7",
@@ -55,12 +66,12 @@ export function charToKey(ch: string): { code: string; shift: boolean } | null {
 /** Finger expected to press the main key for `ch` (ignores the Shift press). */
 export function expectedFinger(ch: string): Finger | null {
   const k = charToKey(ch);
-  return k ? CODE_TO_FINGER[k.code] ?? null : null;
+  return k ? fingerForCode(k.code) : null;
 }
 
 /** Touch-typing convention: hold Shift with the hand opposite the key. */
 export function expectedShift(ch: string): "ShiftLeft" | "ShiftRight" | null {
   const k = charToKey(ch);
   if (!k?.shift) return null;
-  return CODE_TO_FINGER[k.code]?.startsWith("L_") ? "ShiftRight" : "ShiftLeft";
+  return fingerForCode(k.code)?.startsWith("L_") ? "ShiftRight" : "ShiftLeft";
 }

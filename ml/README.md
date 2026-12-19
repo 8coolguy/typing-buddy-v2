@@ -64,6 +64,42 @@ uv run python -m tbml.export runs/cpu_small/best.pt --int8 --eval-limit 1000
 Everything a run writes goes to `runs/<name>/` (git-ignored): `log.jsonl`, `best.pt`,
 `last.pt`, `eval.json`, `pred_*.png`, `model.onnx`, `model.int8.onnx`, `export.json`.
 
+## Your own typing sessions
+
+The public datasets don't look like hands typing seen from above, so fine-tuning on your own sessions
+matters most. `tbml.sessions` needs sessions recorded with a keyboard map (Keyboard tab); labels come
+from the Label tool.
+
+```bash
+# The real score: on sessions with finger labels, does the model's fingertip nearest the pressed key
+# belong to the labelled finger? Also how often the textbook finger was used, and how well presses
+# with a non-textbook finger are flagged (precision / recall).
+uv run python -m tbml.sessions eval data/sessions/<test ids> --model runs/colab_large/model.onnx
+
+# Training labels from key presses (keep your test sessions out)
+uv run python -m tbml.sessions autolabel data/sessions/* --model runs/colab_large/model.onnx \
+    --name mine --exclude <test ids>
+
+# Fine-tune: start from the GPU model, add the session labels (repeated 20x per epoch by default)
+uv run python -m tbml.train --name ft --init runs/colab_large/best.pt --extra mine --epochs 3 --lr 2e-4
+```
+
+How a key press becomes a label. It never assumes the textbook finger, because people often use
+another one:
+1. A frame corrected in the Fingertips tab is used as is (weight 1).
+2. Otherwise: the model's pose at the key-press frame, with the pressing fingertip moved onto the key.
+   That's the finger from the Fingers tab if labelled (weight 1), else the model's fingertip nearest
+   the key when it's clearly nearer than any other (weight 0.7). The hand's other confident points stay
+   as pseudo-labels (weight 0.3); point weights scale the loss.
+3. Presses with no clear pressing fingertip, unmapped keys and unusable frames are skipped.
+
+Finding the hands without a detector (`tbml/pose.py`, same as `web/src/lib/handPose.ts`): start from a
+box around the keys each hand types (at least 12 key widths), try 4 rotations (a top-down camera sees
+fingers pointing any way), then re-crop upright (wrist -> middle knuckle) around the best result
+twice. Frames are written to `data/sessions_frames/` (git-ignored, they show people).
+
+The Colab notebook's section 8 runs all three steps on sessions uploaded to Drive.
+
 ## On a GPU machine
 
 **Google Colab (easiest):** open

@@ -13,3 +13,4 @@ runs/
 # Previews contain crops of non-commercial / no-redistribution dataset images
 data/samples/*.png
 data/packed/
+data/sessions_frames/

@@ -214,11 +214,14 @@ class HandCropDataset(Dataset):
         if self.train:
             crop = _color_aug(crop, rng, self.aug)
 
-        vis = kps[:, 2].copy()
+        # Visibility doubles as a loss weight: 1 for labelled points, fractions for pseudo-labels
+        # (our own typing sessions, tbml.sessions); 0 = not visible.
+        vis = np.clip(kps[:, 2], 0.0, 1.0)
         inside = (pts >= 0).all(1) & (pts <= self.size - 1).all(1)
-        weights = (vis > 0) & inside
+        weights = np.where(inside, vis, 0.0)
+        mask = weights > 0
         # PCK normaliser: keypoint box size measured after augmentation.
-        box = float((pts[weights].max(0) - pts[weights].min(0)).max()) if weights.any() else self.size / self.margin
+        box = float((pts[mask].max(0) - pts[mask].min(0)).max()) if mask.any() else self.size / self.margin
 
         return (
             to_tensor(np.ascontiguousarray(crop)),
