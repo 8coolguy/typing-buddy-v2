@@ -16,20 +16,21 @@ export function ModelDemo() {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceId, setDeviceId] = useState("");
   const [camError, setCamError] = useState("");
-  const [boxSize, setBoxSize] = useState(0.6);
+  const [hands, setHands] = useState<1 | 2>(2);
+  const [boxSize, setBoxSize] = useState(0.5);
   const [minConf, setMinConf] = useState(0.15);
   const [follow, setFollow] = useState(true);
   const [mirror, setMirror] = useState(true);
   const [skeleton, setSkeleton] = useState(true);
   const [paused, setPaused] = useState(false);
-  const [stats, setStats] = useState({ ms: 0, fps: 0, score: 0, tracking: false });
+  const [stats, setStats] = useState({ ms: 0, fps: 0, scores: [] as number[], tracking: [] as boolean[] });
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const settings = useRef({ boxSize, minConf, skeleton, paused, follow });
+  const settings = useRef({ boxSize, minConf, skeleton, paused, follow, hands, mirror });
   useEffect(() => {
-    settings.current = { boxSize, minConf, skeleton, paused, follow };
-  }, [boxSize, minConf, skeleton, paused, follow]);
+    settings.current = { boxSize, minConf, skeleton, paused, follow, hands, mirror };
+  }, [boxSize, minConf, skeleton, paused, follow, hands, mirror]);
 
   const secure = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
 
@@ -95,8 +96,10 @@ export function ModelDemo() {
 
   useEffect(() => () => stream?.getTracks().forEach((t) => t.stop()), [stream]);
 
-  // Overlay loop: the <video> shows the camera itself; the canvas on top draws the box and keypoints.
-  // Inference runs whenever the previous one finished (and only when a model is loaded).
+  // Overlay loop: the <video> shows the camera itself; the canvas on top draws the boxes and keypoints.
+  // Each hand has a box that starts at a home position and, with Follow on, tracks its hand within its
+  // own zone (left / right part of the frame) so both boxes can't lock onto the same hand. All boxes
+  // go through the model whenever the previous inference has finished.
   useEffect(() => {
     if (!stream) return;
     const video = videoRef.current!;
@@ -106,48 +109,57 @@ export function ModelDemo() {
     crop.width = crop.height = INPUT_SIZE;
     const cropCtx = crop.getContext("2d", { willReadFrequently: true })!;
 
+    interface Track { box: Roi | null; lost: number; last: { kps: Keypoint[]; roi: Roi } | null }
+    let tracks: Track[] = [];
     let raf = 0;
     let busy = false;
     let stopped = false;
-    let last: { kps: Keypoint[]; roi: Roi } | null = null;
-    let tracked: Roi | null = null;
-    let lost = 0;
     let frames = 0;
     let fpsStart = performance.now();
     let lastMs = 0;
 
-    const centreRoi = (w: number, h: number) => {
+    // Zone (allowed x range of the box centre) and home box per hand, in raw video pixels.
+    const zones = (n: number, w: number): [number, number][] =>
+      n === 1 ? [[0, w]] : [[0, w * 0.6], [w * 0.4, w]];
+    const home = (i: number, n: number, w: number, h: number): Roi => {
       const side = Math.min(w, h) * settings.current.boxSize;
-      return clampRoi(w / 2, h / 2, side, w, h);
+      const cx = n === 1 ? w / 2 : w * (i === 0 ? 0.28 : 0.72);
+      return clampRoi(cx, h / 2, side, w, h);
     };
 
-    const infer = async (roi: Roi, w: number, h: number) => {
+    const infer = async (rois: Roi[], w: number, h: number) => {
       if (!session) return;
       busy = true;
-      cropCtx.drawImage(video, roi.x, roi.y, roi.side, roi.side, 0, 0, INPUT_SIZE, INPUT_SIZE);
-      const pixels = cropCtx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
+      const crops = rois.map((r) => {
+        cropCtx.drawImage(video, r.x, r.y, r.side, r.side, 0, 0, INPUT_SIZE, INPUT_SIZE);
+        return cropCtx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
+      });
       const t0 = performance.now();
       try {
-        const kps = await runModel(session, pixels);
+        // One crop per call: in onnxruntime-web (WASM) a batch of 2 measured ~2x slower than two batch-1 runs.
+        const out: Keypoint[][] = [];
+        for (const c of crops) out.push((await runModel(session, [c]))[0]);
         lastMs = performance.now() - t0;
-        if (stopped) return;
-        last = { kps, roi };
+        if (stopped || out.length !== tracks.length) return;
         frames++;
         const { follow: on, minConf: thr } = settings.current;
-        const next = on && handScore(kps) >= Math.max(thr, 0.2) ? roiFromKeypoints(kps, roi, thr, w, h) : null;
-        if (next) {
-          // Smooth so the box doesn't jitter frame to frame.
-          const a = tracked ? 0.5 : 1;
-          const p = tracked ?? next;
-          tracked = clampRoi(
-            p.x + p.side / 2 + a * (next.x + next.side / 2 - p.x - p.side / 2),
-            p.y + p.side / 2 + a * (next.y + next.side / 2 - p.y - p.side / 2),
-            p.side + a * (next.side - p.side), w, h,
-          );
-          lost = 0;
-        } else if (++lost >= LOST_AFTER || !on) {
-          tracked = null;
-        }
+        const zs = zones(tracks.length, w);
+        out.forEach((kps, i) => {
+          const t = tracks[i];
+          t.last = { kps, roi: rois[i] };
+          const next = on && handScore(kps) >= Math.max(thr, 0.2) ? roiFromKeypoints(kps, rois[i], thr, w, h) : null;
+          if (next) {
+            // Smooth so the box doesn't jitter frame to frame.
+            const p = t.box ?? next;
+            const k = t.box ? 0.5 : 1;
+            const cx = p.x + p.side / 2 + k * (next.x + next.side / 2 - p.x - p.side / 2);
+            const cy = p.y + p.side / 2 + k * (next.y + next.side / 2 - p.y - p.side / 2);
+            t.box = clampRoi(cx, cy, p.side + k * (next.side - p.side), w, h, zs[i]);
+            t.lost = 0;
+          } else if (++t.lost >= LOST_AFTER || !on) {
+            t.box = null;
+          }
+        });
       } finally {
         busy = false;
       }
@@ -160,26 +172,44 @@ export function ModelDemo() {
       if (!w || !h) return;
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
-      const roi = tracked ?? centreRoi(w, h);
-      const { minConf: thr, skeleton: bones, paused: hold } = settings.current;
-      if (!busy && !hold) void infer(roi, w, h);
+      const { minConf: thr, skeleton: bones, paused: hold, hands: n, mirror: mir } = settings.current;
+      if (tracks.length !== n) tracks = Array.from({ length: n }, () => ({ box: null, lost: 0, last: null }));
+      const rois = tracks.map((t, i) => t.box ?? home(i, n, w, h));
+      if (!busy && !hold) void infer(rois, w, h);
 
       ctx.clearRect(0, 0, w, h);
-      // Dim everything outside the box the model sees.
+      // Dim everything the model doesn't see.
+      ctx.save();
       ctx.fillStyle = "rgba(0,0,0,0.45)";
-      ctx.fillRect(0, 0, w, roi.y);
-      ctx.fillRect(0, roi.y + roi.side, w, h - roi.y - roi.side);
-      ctx.fillRect(0, roi.y, roi.x, roi.side);
-      ctx.fillRect(roi.x + roi.side, roi.y, w - roi.x - roi.side, roi.side);
-      ctx.strokeStyle = tracked ? "rgba(92,224,138,0.95)" : "rgba(124,196,255,0.9)";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(roi.x, roi.y, roi.side, roi.side);
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      for (const r of rois) ctx.rect(r.x + r.side, r.y, -r.side, r.side); // reverse winding = holes
+      ctx.fill("nonzero");
+      ctx.restore();
 
-      if (last && handScore(last.kps) >= thr) {
-        const { kps, roi: r } = last;
-        const s = r.side / INPUT_SIZE;
-        const pt = (k: Keypoint) => [r.x + (k.x + 0.5) * s, r.y + (k.y + 0.5) * s];
-        const scale = Math.max(1, w / 900);
+      const scale = Math.max(1, w / 900);
+      tracks.forEach((t, i) => {
+        const r = rois[i];
+        ctx.strokeStyle = t.box ? "rgba(92,224,138,0.95)" : "rgba(124,196,255,0.9)";
+        ctx.lineWidth = 3;
+        ctx.strokeRect(r.x, r.y, r.side, r.side);
+        if (n === 2) {
+          // Box 0 is on the raw frame's left, which is the user's right hand in a mirrored (selfie) view.
+          const name = (i === 0) === mir ? "R" : "L";
+          ctx.save();
+          ctx.translate(r.x + r.side / 2, r.y - 8 * scale);
+          if (mir) ctx.scale(-1, 1); // the canvas is CSS-mirrored: un-mirror the text
+          ctx.fillStyle = t.box ? "rgba(92,224,138,0.95)" : "rgba(124,196,255,0.9)";
+          ctx.font = `bold ${16 * scale}px system-ui, sans-serif`;
+          ctx.textAlign = "center";
+          ctx.fillText(name === "L" ? "Left hand" : "Right hand", 0, 0);
+          ctx.restore();
+        }
+
+        if (!t.last || handScore(t.last.kps) < thr) return;
+        const { kps, roi } = t.last;
+        const s = roi.side / INPUT_SIZE;
+        const pt = (k: Keypoint) => [roi.x + (k.x + 0.5) * s, roi.y + (k.y + 0.5) * s];
         if (bones) {
           ctx.lineWidth = 3 * scale;
           for (const [a, b] of BONES) {
@@ -208,12 +238,15 @@ export function ModelDemo() {
             ctx.stroke();
           }
         });
-      }
+      });
 
       const now = performance.now();
       if (now - fpsStart > 500) {
         setStats({
-          ms: lastMs, fps: (frames * 1000) / (now - fpsStart), score: last ? handScore(last.kps) : 0, tracking: !!tracked,
+          ms: lastMs,
+          fps: (frames * 1000) / (now - fpsStart),
+          scores: tracks.map((t) => (t.last ? handScore(t.last.kps) : 0)),
+          tracking: tracks.map((t) => !!t.box),
         });
         frames = 0;
         fpsStart = now;
@@ -256,15 +289,16 @@ export function ModelDemo() {
           {stream && (
             <div className="overlay">
               {session
-                ? `${stats.fps.toFixed(1)} fps · ${stats.ms.toFixed(0)} ms · hand ${stats.score.toFixed(2)}${stats.tracking ? " · following" : ""}`
+                ? `${stats.fps.toFixed(1)} fps · ${stats.ms.toFixed(0)} ms · hand score ${stats.scores.map((x) => x.toFixed(2)).join(" / ")}`
                 : "camera on · no model loaded"}
             </div>
           )}
         </div>
         <p className="muted small">
-          Put one hand inside the box so it fills most of it. With <em>Follow hand</em> on, the box turns green
-          and tracks your hand once the model is confident; if it loses the hand it jumps back to the centre.
-          The model has no hand detector yet, so it only ever sees what's inside the box.
+          Put each hand inside its box so it fills most of it. With <em>Follow hands</em> on, a box turns green
+          and tracks its hand once the model is confident; each box stays on its own side of the frame, and if it
+          loses the hand it jumps back to its starting spot. The model has no hand detector yet, so it only sees
+          what's inside the boxes.
         </p>
       </div>
 
@@ -297,7 +331,17 @@ export function ModelDemo() {
         )}
         {camError && <span className="error small">{camError}</span>}
 
-        <label className="check"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow hand</label>
+        <div className="field">
+          Hands
+          <div className="row">
+            {([1, 2] as const).map((k) => (
+              <button key={k} className={`chip ${hands === k ? "active" : ""}`} onClick={() => setHands(k)}>
+                {k === 1 ? "One" : "Both"}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="check"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow hands</label>
         <label className="field">
           Starting box size: {Math.round(boxSize * 100)}% of frame height
           <input type="range" min={0.25} max={1} step={0.05} value={boxSize} onChange={(e) => setBoxSize(+e.target.value)} />

@@ -31,14 +31,17 @@ export async function loadModel(source: string | ArrayBuffer): Promise<ort.Infer
     : ort.InferenceSession.create(new Uint8Array(source), opts);
 }
 
-/** RGBA pixels of an INPUT_SIZE x INPUT_SIZE crop -> normalised NCHW float tensor. */
-export function toTensor(rgba: Uint8ClampedArray): ort.Tensor {
+/** RGBA pixels of INPUT_SIZE x INPUT_SIZE crops -> one normalised NCHW float tensor (batch = crops). */
+export function toTensor(crops: Uint8ClampedArray[]): ort.Tensor {
   const n = INPUT_SIZE * INPUT_SIZE;
-  const data = new Float32Array(3 * n);
-  for (let i = 0; i < n; i++) {
-    for (let c = 0; c < 3; c++) data[c * n + i] = (rgba[i * 4 + c] / 255 - MEAN[c]) / STD[c];
-  }
-  return new ort.Tensor("float32", data, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+  const data = new Float32Array(crops.length * 3 * n);
+  crops.forEach((rgba, b) => {
+    const base = b * 3 * n;
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < 3; c++) data[base + c * n + i] = (rgba[i * 4 + c] / 255 - MEAN[c]) / STD[c];
+    }
+  });
+  return new ort.Tensor("float32", data, [crops.length, 3, INPUT_SIZE, INPUT_SIZE]);
 }
 
 /** Argmax + quarter-pixel shift toward the higher neighbour (same as tbml.data.decode_heatmaps). */
@@ -60,19 +63,23 @@ export function decodeHeatmaps(hm: Float32Array, joints: number, h: number, w: n
   return out;
 }
 
-export async function runModel(session: ort.InferenceSession, rgba: Uint8ClampedArray): Promise<Keypoint[]> {
-  const feeds = { [session.inputNames[0]]: toTensor(rgba) };
+/** Run the model on one or more crops in a single batch; returns keypoints per crop. */
+export async function runModel(session: ort.InferenceSession, crops: Uint8ClampedArray[]): Promise<Keypoint[][]> {
+  const feeds = { [session.inputNames[0]]: toTensor(crops) };
   const result = await session.run(feeds);
   const hm = result[session.outputNames[0]];
-  const [, joints, h, w] = hm.dims as number[];
-  return decodeHeatmaps(hm.data as Float32Array, joints, h, w);
+  const [batch, joints, h, w] = hm.dims as number[];
+  const data = hm.data as Float32Array;
+  const per = joints * h * w;
+  return Array.from({ length: batch }, (_, b) => decodeHeatmaps(data.subarray(b * per, (b + 1) * per), joints, h, w));
 }
 
 export interface Roi { x: number; y: number; side: number }
 
 /** Square box the model sees, in video pixels, kept inside the frame. */
-export function clampRoi(cx: number, cy: number, side: number, w: number, h: number): Roi {
+export function clampRoi(cx: number, cy: number, side: number, w: number, h: number, xRange?: [number, number]): Roi {
   side = Math.min(side, w, h);
+  if (xRange) cx = Math.min(Math.max(cx, xRange[0]), xRange[1]); // keep the box centre in its zone
   const x = Math.min(Math.max(cx - side / 2, 0), w - side);
   const y = Math.min(Math.max(cy - side / 2, 0), h - side);
   return { x, y, side };

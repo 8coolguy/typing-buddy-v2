@@ -64,10 +64,12 @@ npm run copy-model                                # ml/runs/cpu_small/model.onnx
 npm run copy-model -- ../ml/runs/gpu_large/model.onnx
 ```
 
-You can also load any `.onnx` from disk with **Load .onnx...** on the page. Hold one hand
-inside the blue box so it fills about two-thirds of it: the model only sees the box (it has no
-hand detector yet). With **Follow hand** on, the box re-centres on the hand each frame at 1.5x its
-size, matching how training crops were made.
+You can also load any `.onnx` from disk with **Load .onnx...** on the page. **Hands: Both** (the
+default) gives each hand its own box on its side of the frame; **One** uses a single centred box.
+Put each hand in its box: the model only sees the boxes (it has no hand detector yet). With
+**Follow hands** on, each box re-centres on its hand every frame at 1.5x the hand's size, matching
+how training crops were made, and stays in its own zone so both boxes can't lock onto one hand.
+The crops run one at a time (batch 1): in onnxruntime-web a batch of 2 was about 2x slower.
 
 The camera only works on `localhost` or https. To use it from another computer, either:
 - run `npm run dev:https` as well (port 5174, self-signed certificate: accept the browser warning
