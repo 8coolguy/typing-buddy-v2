@@ -60,6 +60,9 @@ class AugConfig:
     color_p: float = 0.8
     blur_p: float = 0.3
     noise_p: float = 0.2
+    # Our own typing sessions are cropped like inference does (tbml/pose.py: hand turned upright,
+    # wrist -> middle knuckle pointing up), so jitter around that instead of the camera's angle.
+    upright_rotate: float = 20.0
 
 
 def keypoint_box(kps: np.ndarray) -> tuple[np.ndarray, float]:
@@ -68,6 +71,22 @@ def keypoint_box(kps: np.ndarray) -> tuple[np.ndarray, float]:
     pts = kps[vis, :2] if vis.any() else kps[:, :2]
     lo, hi = pts.min(0), pts.max(0)
     return (lo + hi) / 2, float(max(hi - lo).max())
+
+
+def upright_box(kps: np.ndarray) -> tuple[np.ndarray, float, float] | None:
+    """Center, side and angle of the box inference crops (tbml.pose.box_from_points): the hand turned so
+    wrist -> middle knuckle points up, sized along those axes. None without a visible wrist and knuckle."""
+    if kps[0, 2] <= 0 or kps[9, 2] <= 0:
+        return None
+    w, m = kps[0], kps[9]
+    angle = math.degrees(math.atan2(m[0] - w[0], -(m[1] - w[1])))
+    pts = kps[kps[:, 2] > 0, :2].astype(np.float64)
+    a = math.radians(angle)
+    us = math.cos(a) * pts[:, 0] + math.sin(a) * pts[:, 1]
+    vs = -math.sin(a) * pts[:, 0] + math.cos(a) * pts[:, 1]
+    uc, vc = (us.min() + us.max()) / 2, (vs.min() + vs.max()) / 2
+    center = np.array([math.cos(a) * uc - math.sin(a) * vc, math.sin(a) * uc + math.cos(a) * vc])
+    return center, float(max(us.max() - us.min(), vs.max() - vs.min())), angle
 
 
 def crop_matrix(center: np.ndarray, side: float, out: int, angle_deg: float) -> np.ndarray:
@@ -189,16 +208,21 @@ class HandCropDataset(Dataset):
         rec = self.records[i]
         img = self.load(rec)
         kps = np.asarray(rec["keypoints"], dtype=np.float32)
-        center, side = keypoint_box(kps)
+        up = upright_box(kps) if rec.get("source") == "session" else None
+        if up:
+            center, side, base_angle = up
+        else:
+            (center, side), base_angle = keypoint_box(kps), 0.0
         side = max(side, 8.0) * self.margin
-        angle, flip, left = 0.0, False, rec.get("hand") == "left"
+        angle, flip, left = base_angle, False, rec.get("hand") == "left"
 
         rng = random.Random() if self.train else random.Random(self.seed + i)
         if self.train:
             a = self.aug
             side *= rng.uniform(*a.scale)
             center = center + np.array([rng.uniform(-a.shift, a.shift) for _ in range(2)]) * side
-            angle = rng.uniform(-a.rotate, a.rotate)
+            spread = a.upright_rotate if up else a.rotate
+            angle = base_angle + rng.uniform(-spread, spread)
             flip = rng.random() < a.flip_p
 
         m = crop_matrix(center, side, self.size, angle)

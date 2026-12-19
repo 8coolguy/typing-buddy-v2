@@ -125,3 +125,25 @@ def test_pose_runs_on_a_frame():
     h = estimate_hand(model, frame, Box(200, 180, 200), "left")
     assert h.points.shape == (21, 3) and h.hand == "left"
     json.dumps(h.points.tolist())
+
+
+def test_session_crops_are_upright_like_inference(tmp_path):
+    """Session hands are cropped wrist-down / fingers-up whatever the camera angle, as tbml.pose does."""
+    from tbml.data import HandCropDataset, upright_box
+
+    hand = upright_hand(300, 200, 100)
+    a = math.radians(150)  # camera sees the hand rotated 150 degrees (fingers pointing down-left)
+    c = np.array([300.0, 200.0])
+    rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+    kps = hand.copy()
+    kps[:, :2] = (hand[:, :2] - c) @ rot.T + c
+    cv2.imwrite(str(tmp_path / "f.jpg"), np.zeros((400, 600, 3), np.uint8))
+    _, _, angle = upright_box(kps)
+    assert angle == pytest.approx(150, abs=1)
+    rec = {"image_path": str(tmp_path / "f.jpg"), "keypoints": kps.tolist(), "hand": "right", "source": "session"}
+    pts = HandCropDataset([rec], input_size=128, train=False)[0][3].numpy()
+    wrist, knuckle = pts[0], pts[9]
+    assert knuckle[1] < wrist[1] and abs(knuckle[0] - wrist[0]) < 1.0
+    # Public data keeps the camera's angle
+    p2 = HandCropDataset([{**rec, "source": "freihand"}], input_size=128, train=False)[0][3].numpy()
+    assert p2[9][1] > p2[0][1]  # still pointing down
