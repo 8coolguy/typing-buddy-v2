@@ -5,6 +5,8 @@ import {
 } from "../lib/keyboardMap";
 import { type Anchor, alignMap } from "../lib/keyboardAlign";
 import { downloadBlob } from "../lib/recorder";
+import { setLink } from "../lib/keyboardConfigs";
+import { SavedKeyboards } from "./SavedKeyboards";
 
 const HIT_PX = 14; // click radius around a marker, in screen pixels
 
@@ -233,6 +235,7 @@ export function KeyboardMapper() {
   async function importFile(file: File) {
     try {
       update(parseMap(await file.text()));
+      setLink(null); // an imported map is not the saved config that was loaded
     } catch (e) {
       setCamError(`Could not read ${file.name}: ${(e as Error).message}`);
     }
@@ -310,6 +313,7 @@ export function KeyboardMapper() {
             </button>
           )}
         </div>
+        <SavedKeyboards map={map} onLoad={(m) => { update(m); setSelected(null); setPending(null); setRealign(null); }} />
         <label className="field">
           Map name
           <input value={map?.name ?? ""} placeholder="My keyboard" disabled={!map} onChange={(e) => map && update({ ...map, name: e.target.value })} />
@@ -339,7 +343,7 @@ export function KeyboardMapper() {
         <div className="row">
           <button disabled={!map} onClick={() => map && downloadBlob(new Blob([JSON.stringify(map, null, 2)], { type: "application/json" }), "keyboard_map.json")}>Export</button>
           <label className="filebtn">Import<input type="file" accept=".json" hidden onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} /></label>
-          <button disabled={!map} onClick={() => confirm("Delete the whole keyboard map?") && update(null)}>Clear</button>
+          <button disabled={!map} onClick={() => { if (confirm("Delete the whole keyboard map? Saved copies in your account stay.")) { update(null); setLink(null); } }}>Clear</button>
         </div>
         <p className="muted small">
           Select a dot to change which finger should press that key (for a split keyboard's thumb keys or your

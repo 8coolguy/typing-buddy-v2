@@ -8,6 +8,7 @@ hosted (GPU) and on edge devices.
 | Folder | What |
 |---|---|
 | `web/` | React + TypeScript + Vite typing app. Quotes, live WPM/accuracy, finger hints, and optional camera recording of each quote for the dataset. |
+| `server/` | Accounts: sign up / sign in with Google or X (Hono + Better Auth + SQLite). See [`server/README.md`](server/README.md). |
 | `ml/` | Python (uv) data pipeline for the landmark model: dataset download scripts, conversion to a common 21-keypoint JSONL format, visualisation. See [`ml/data/README.md`](ml/data/README.md). |
 
 ## Run the web app
@@ -18,7 +19,40 @@ npm install
 npm run dev
 ```
 
+For accounts, also run the server in another terminal (`cd server && npm run dev`, first-time setup
+in [`server/README.md`](server/README.md)). Vite proxies `/api` to it. Without it the app still
+works; the **Sign in** menu just says sign-in isn't available.
+
 Typing: just start typing. `Esc` picks a new quote; `Enter` after finishing goes to the next one.
+
+### Learn: the curriculum
+
+The **Learn** tab (`#/learn`) teaches touch typing without letter-by-letter drills, in four stages:
+
+1. **Common pairs**: the most frequent English bigrams (th he in er an, then re on at en nd, …), five per unit
+2. **Common chunks**: trigrams and word pieces (the and ing, tion sion ent, con pro com per, …) and the 100 most common words
+3. **Punctuation**: capitals, commas, apostrophes, ? and !, quotation marks, ; and :, hyphens, parentheses
+4. **Real text**: short and long quotes
+
+Stages 1 and 2 end with a review unit that mixes all their pairs or chunks. Drill words and sentences come from the quotes corpus, favouring common
+words. Each unit shows its pairs with the fingers that type them and whether the motion alternates
+hands, stays on one hand, or repeats one finger. Practice rounds are warm-ups; the **test** gives
+accuracy, WPM and a **textbook score**: the share of key presses made with the textbook finger.
+A test passes at 95% accuracy and an 80% textbook score (thresholds in `web/src/lib/curriculum.ts`,
+`PASS`).
+
+The textbook score needs the camera on, a fingertip model in `web/public/models/` and a keyboard map
+(Keyboard tab). At each keydown the frame is grabbed and the model checks which fingertip is on the
+pressed key (`web/src/lib/technique.ts`). Presses where it can't tell (hand not found, two fingers
+equally close) don't count. If fewer than half the presses, or fewer than 10, are attributed, the
+score is shown but doesn't decide the pass. Without the camera, tests pass on accuracy alone.
+
+Signed in, every round is saved (server table `lesson_attempt`). The **Progress** view shows lessons
+complete, best speed, and average speed, accuracy and textbook score over all tests (with the last 10
+for comparison), test scores and speed over time, weak pairs and fingers, and recent tests. The Learn
+sidebar shows the headline numbers.
+
+`npm test` (in `web/`) checks every unit's drills: typeable, focus present, no repeated words.
 
 ### Mapping your keyboard (any layout, including split)
 
@@ -29,6 +63,10 @@ code from two places (e.g. Space on both thumbs). Select a dot to change which f
 the Type page then expects that finger. The map is saved in the browser and into every session
 recorded afterwards (`meta.json` `keyboard_map`); export it as `keyboard_map.json` to reuse. Remap
 whenever the camera or keyboard moves: positions are in camera pixels.
+
+Signed in, **Saved to your account** on the Keyboard tab keeps named setups (e.g. "Desk split board",
+"Laptop"): save the current map, save changes back to the one you loaded, or load another on any
+device. The working map stays in the browser; loading a saved setup replaces it.
 
 ### Recording sessions for training/testing
 

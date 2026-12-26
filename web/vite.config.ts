@@ -14,6 +14,8 @@ export default defineConfig({
   plugins: [react(), ...(https ? [basicSsl()] : [])],
   // onnxruntime-web loads its .wasm files relative to its own module; pre-bundling breaks that path.
   optimizeDeps: { exclude: ['onnxruntime-web'] },
-  server: { headers: isolation },
+  // The auth/API server (../server) runs on its own port; proxying keeps it same-origin, so the
+  // session cookie is first-party and OAuth callbacks land on this origin.
+  server: { headers: isolation, proxy: { '/api': 'http://localhost:8787' } },
   preview: { headers: isolation },
 })
