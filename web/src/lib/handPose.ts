@@ -66,6 +66,20 @@ export function boxFromPoints(pts: Point[], prev: Box, minConf: number): Box | n
   };
 }
 
+let cropCanvas: HTMLCanvasElement | null = null;
+
+/** One model run on `box`: the hand's 21 points in frame pixels. */
+export async function poseAt(model: HandModel, src: CanvasImageSource, box: Box, hand: HandSide): Promise<HandResult> {
+  const size = model.size;
+  cropCanvas ??= document.createElement("canvas");
+  if (cropCanvas.width !== size) cropCanvas.width = cropCanvas.height = size;
+  const ctx = cropCanvas.getContext("2d", { willReadFrequently: true })!;
+  drawCrop(ctx, src, box, size);
+  const pixels = ctx.getImageData(0, 0, size, size).data; // copied before the next crop reuses the canvas
+  const [kps] = await runModel(model, [pixels]);
+  return { hand, points: kps.map((k) => toFrame(k, box)), box, score: handScore(kps) };
+}
+
 export interface PoseOptions { angles?: number[]; refine?: number; minConf?: number }
 
 /** Best pose for one hand starting from `init` (rotation search, then `refine` upright re-crops). */
@@ -73,15 +87,7 @@ export async function estimateHand(
   model: HandModel, src: CanvasImageSource, init: Box, hand: HandSide, opts: PoseOptions = {},
 ): Promise<HandResult> {
   const { angles = [0, 90, 180, 270], refine = 2, minConf = 0.15 } = opts;
-  const size = model.size;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
-  const run = async (box: Box): Promise<HandResult> => {
-    drawCrop(ctx, src, box, size);
-    const [kps] = await runModel(model, [ctx.getImageData(0, 0, size, size).data]);
-    return { hand, points: kps.map((k) => toFrame(k, box)), box, score: handScore(kps) };
-  };
+  const run = (box: Box) => poseAt(model, src, box, hand);
   let best: HandResult | null = null;
   for (const angle of angles) {
     const r = await run({ ...init, angle });

@@ -18,6 +18,8 @@ export interface KeyboardMap {
   keys: MappedKey[]; // a code may appear more than once (e.g. Space on both thumb clusters)
   /** Finger that should press a key, where it differs from standard touch typing. */
   finger_overrides: Record<string, Finger>;
+  /** Split board: each half can move on its own, so re-aligning fits each half separately. */
+  split?: boolean;
   updated_at: string;
 }
 

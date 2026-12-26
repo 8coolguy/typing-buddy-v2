@@ -10,9 +10,11 @@
     "preview": "vite preview",
     "fetch-quotes": "node scripts/fetch-quotes.mjs",
     "copy-model": "node scripts/copy-model.mjs",
-    "dev:https": "HTTPS=1 vite --host 0.0.0.0 --port 5174 --bypass-lock"
+    "dev:https": "HTTPS=1 vite --host 0.0.0.0 --port 5174 --bypass-lock",
+    "test": "vitest run"
   },
   "dependencies": {
+    "better-auth": "^1.7.31",
     "fflate": "^0.8.4",
     "onnxruntime-web": "^1.31.1",
     "react": "^19.3.1",
@@ -26,6 +28,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "oxlint": "^1.97.0",
     "typescript": "~7.0.2",
-    "vite": "^8.4.3"
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
   }
 }

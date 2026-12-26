@@ -18,6 +18,12 @@ How a key press becomes a label (never assumes the textbook finger, since people
      fingertip nearest the key when it is clearly nearest (weight --nearest-weight). The other
      confident points of that hand stay as pseudo-labels (weight --pseudo-weight).
   3. Presses with no clear pressing fingertip, or frames marked unusable, are skipped.
+
+The keyboard may have moved since it was mapped. Both commands first check the map against the key
+presses (tbml/align.py: the offset most presses' fingertips agree on, per half of a split map, in
+windows of --window presses) and shift it where it slid; where it doesn't fit at all, autolabel skips
+the presses (re-align it: Shift+click in the Label tool, or Re-align on the Keyboard page).
+--no-map-check turns this off.
 """
 
 from __future__ import annotations
@@ -34,8 +40,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .align import MapCheck, check_map
 from .data import ML_ROOT
+from .fingers import side_of, tip_of
 from .pose import Hand, OnnxPose, estimate_hand, find_presser, initial_boxes, key_positions
+
+TIPS = (4, 8, 12, 16, 20)
 
 
 @dataclass
@@ -77,7 +87,10 @@ def load_session(path: str | Path, keyboard_map: dict | None = None) -> Session:
         root = path
     meta = json.loads((root / "meta.json").read_text())
     keys = json.loads((root / "keystrokes.json").read_text())
-    labels = json.loads((root / "labels.json").read_text()) if (root / "labels.json").exists() else None
+    labels_path = root / "labels.json"
+    if not labels_path.exists():  # a loose "<session id>.labels.json" (Label tool export) next to the zip/folder
+        labels_path = next((p for p in (path.with_name(f"{path.stem}.labels.json"), path.parent / f"{path.name}.labels.json") if p.exists()), labels_path)
+    labels = json.loads(labels_path.read_text()) if labels_path.exists() else None
     video = next(p for p in (root / "video.webm", root / "video.mp4") if p.exists())
     kmap = keyboard_map or (labels or {}).get("keyboard_map") or meta.get("keyboard_map")
     if int(meta.get("schema_version", 1)) < 2:
@@ -116,12 +129,40 @@ def pose_both(model: OnnxPose, frame: np.ndarray, s: Session) -> list[Hand]:
     return [estimate_hand(model, frame, boxes[side], side) for side in ("left", "right")]
 
 
+def map_check(s: Session, posed: list[tuple[int, dict, list[Hand]]], w: int, h: int,
+              fingers: dict[int, str | None] | None, min_conf: float = 0.15, window: int = 40) -> MapCheck:
+    """Has the keyboard moved since it was mapped? (see tbml/align.py). `fingers` adds the labelled
+    finger's tip as strong evidence; leave it out when scoring against those labels."""
+    presses = []
+    for i, e, hands in posed:
+        label = (fingers or {}).get(i)
+        tips = [tuple(r.points[j][:3]) for r in hands for j in TIPS if r.points[j][2] >= min_conf]
+        labelled = None
+        if label:
+            r = next((r for r in hands if r.hand == side_of(label)), None)
+            labelled = tuple(r.points[tip_of(label)][:2]) if r is not None else None
+        presses.append({"t_ms": e["t_ms"], "code": e["code"], "tips": tips, "labelled_tip": labelled})
+    return check_map(s.keyboard_map, presses, w, h, window=window)
+
+
+def _report(s: Session, mc: MapCheck | None):
+    if mc is None:
+        return
+    for line in mc.summary():
+        print(f"  {s.id} map check: {line}")
+    if any(w.status == "misfit" for w in mc.windows):
+        print(f"  {s.id}: the keyboard map doesn't fit part of this session: re-align it "
+              "(Shift+click in the Label tool) or remap; those presses are skipped")
+
+
 def autolabel(sessions: list[Session], model: OnnxPose, name: str, pseudo_weight: float = 0.3,
-              nearest_weight: float = 0.7, min_score: float = 0.2, min_conf: float = 0.15) -> Path:
+              nearest_weight: float = 0.7, min_score: float = 0.2, min_conf: float = 0.15,
+              check: bool = True, window: int = 40) -> Path:
     frames_root = ML_ROOT / "data" / "sessions_frames"
     out_path = ML_ROOT / "data" / "processed" / f"sessions_{name}.jsonl"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     stats = Counter()
+    checks = {}
     with open(out_path, "w") as out:
         for s in sessions:
             if not s.keyboard_map:
@@ -130,28 +171,47 @@ def autolabel(sessions: list[Session], model: OnnxPose, name: str, pseudo_weight
             fingers, kp = s.finger_labels(), s.keypoint_labels()
             presses = s.presses()
             frames = read_frames(s.video, [e["t_ms"] for _, e in presses])
+            if not frames:
+                continue
+            h, w = next(iter(frames.values())).shape[:2]
             fdir = frames_root / s.id
             fdir.mkdir(parents=True, exist_ok=True)
+
+            # Pass 1: pose every press that needs the model.
+            todo: list[tuple[int, dict, np.ndarray, dict | None, list[Hand] | None]] = []
             for i, e in presses:
                 frame = frames.get(e["t_ms"])
                 if frame is None:
                     continue
-                recs = []
                 manual = kp.get(i)
                 if manual and manual.get("status") == "unusable":
                     stats["unusable"] += 1
-                    continue
-                if manual and manual.get("status") == "ok":
+                elif manual and manual.get("status") == "ok":
+                    todo.append((i, e, frame, manual, None))
+                elif not key_positions(s.keyboard_map, e["code"], w, h):
+                    stats["key not mapped"] += 1
+                else:
+                    todo.append((i, e, frame, None, [r for r in pose_both(model, frame, s) if r.score >= min_score]))
+
+            # Has the keyboard moved since it was mapped?
+            posed = [(i, e, hands) for i, e, _, _, hands in todo if hands is not None]
+            mc = map_check(s, posed, w, h, fingers, min_conf, window) if check and posed else None
+            _report(s, mc)
+            if mc:
+                checks[s.id] = mc.to_json()
+
+            # Pass 2: labels.
+            for i, e, frame, manual, hands in todo:
+                recs = []
+                if manual:
                     for hd in manual["hands"]:
                         recs.append((hd["hand"], [[x, y, float(v)] for x, y, v in hd["points"]], "manual"))
                     stats["manual"] += 1
                 else:
-                    h, w = frame.shape[:2]
-                    keys = key_positions(s.keyboard_map, e["code"], w, h)
-                    if not keys:
-                        stats["key not mapped"] += 1
+                    keys = mc.keys_at(s.keyboard_map, e["code"], w, h, e["t_ms"]) if mc else key_positions(s.keyboard_map, e["code"], w, h)
+                    if keys is None:
+                        stats["map doesn't fit here"] += 1
                         continue
-                    hands = [r for r in pose_both(model, frame, s) if r.score >= min_score]
                     label = fingers.get(i)
                     p = find_presser(hands, keys, label, min_conf=min_conf)
                     hand = next((r for r in hands if r.hand == p.hand), None)
@@ -173,11 +233,16 @@ def autolabel(sessions: list[Session], model: OnnxPose, name: str, pseudo_weight
                         "hand": hand_side, "keypoints": [[round(x, 2), round(y, 2), round(v, 3)] for x, y, v in pts],
                         "source": "session", "session_id": s.id, "event_index": i, "label": src,
                     }) + "\n")
+    if checks:
+        check_path = out_path.with_name(f"sessions_{name}_mapcheck.json")
+        check_path.write_text(json.dumps(checks, indent=2))
+        print(f"wrote {check_path.relative_to(ML_ROOT)}")
     print(f"wrote {out_path.relative_to(ML_ROOT)}: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
     return out_path
 
 
-def evaluate(sessions: list[Session], model: OnnxPose, max_dist: float = 0.3) -> dict:
+def evaluate(sessions: list[Session], model: OnnxPose, max_dist: float = 0.3, check: bool = True,
+             window: int = 40) -> dict:
     """Score against the Label tool's finger labels: the model's fingertip nearest the key (no key
     snapping, no ambiguity filter) vs the labelled finger. Also how often the textbook finger was used,
     and how well the system flags presses made with a non-textbook finger (what the tutor needs)."""
@@ -191,14 +256,19 @@ def evaluate(sessions: list[Session], model: OnnxPose, max_dist: float = 0.3) ->
             print(f"{s.id}: {'no finger labels' if not presses else 'no keyboard map'}; skipped")
             continue
         frames = read_frames(s.video, [e["t_ms"] for _, e in presses])
-        for i, e in presses:
-            frame = frames.get(e["t_ms"])
-            if frame is None:
-                continue
+        posed = [(i, e, pose_both(model, frames[e["t_ms"]], s)) for i, e in presses if e["t_ms"] in frames]
+        if not posed:
+            continue
+        h, w = next(iter(frames.values())).shape[:2]
+        # The map check must not see the finger labels: they are what is being scored.
+        mc = map_check(s, posed, w, h, None, window=window) if check else None
+        _report(s, mc)
+        for i, e, hands in posed:
             truth = fingers[i]
-            h, w = frame.shape[:2]
-            p = find_presser(pose_both(model, frame, s), key_positions(s.keyboard_map, e["code"], w, h), None,
-                             max_dist=max_dist, ratio=None)
+            keys = mc.keys_at(s.keyboard_map, e["code"], w, h, e["t_ms"]) if mc else None
+            if keys is None:  # no check, or that part doesn't fit: score with the map as it is
+                keys = key_positions(s.keyboard_map, e["code"], w, h)
+            p = find_presser(hands, keys, None, max_dist=max_dist, ratio=None)
             n += 1
             covered += p.finger is not None
             right += p.finger == truth
@@ -230,6 +300,8 @@ def main(argv=None):
     p.add_argument("--pseudo-weight", type=float, default=0.3)
     p.add_argument("--nearest-weight", type=float, default=0.7)
     p.add_argument("--threads", type=int, default=None)
+    p.add_argument("--no-map-check", action="store_true", help="use the keyboard maps as they are")
+    p.add_argument("--window", type=int, default=40, help="key presses per map-check window")
     args = p.parse_args(argv)
 
     kmap = json.loads(Path(args.keyboard_map).read_text()) if args.keyboard_map else None
@@ -238,9 +310,10 @@ def main(argv=None):
     print(f"{len(sessions)} sessions, {sum(len(s.presses()) for s in sessions)} key presses")
     model = OnnxPose(args.model, args.threads)
     if args.command == "autolabel":
-        autolabel(sessions, model, args.name, args.pseudo_weight, args.nearest_weight)
+        autolabel(sessions, model, args.name, args.pseudo_weight, args.nearest_weight,
+                  check=not args.no_map_check, window=args.window)
     else:
-        res = evaluate(sessions, model)
+        res = evaluate(sessions, model, check=not args.no_map_check, window=args.window)
         out = Path(args.model).parent / "sessions_eval.json"
         out.write_text(json.dumps(res, indent=2))
         print(json.dumps({k: v for k, v in res.items() if k != "confusion"}, indent=2))

@@ -3,7 +3,10 @@ import { FINGERS, FINGER_LABEL, type Finger, CODE_TO_FINGER } from "../lib/finge
 import {
   ESSENTIAL_CODES, type KeyboardMap, codeLabel, emptyMap, loadMap, parseMap, saveMap,
 } from "../lib/keyboardMap";
+import { type Anchor, alignMap } from "../lib/keyboardAlign";
 import { downloadBlob } from "../lib/recorder";
+import { setLink } from "../lib/keyboardConfigs";
+import { SavedKeyboards } from "./SavedKeyboards";
 
 const HIT_PX = 14; // click radius around a marker, in screen pixels
 
@@ -21,14 +24,16 @@ export function KeyboardMapper() {
   const [pending, setPending] = useState<string | null>(null);
   const [addExtra, setAddExtra] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
+  // Re-align mode: the map as it was, and the keys clicked where they are now.
+  const [realign, setRealign] = useState<{ base: KeyboardMap; anchors: Anchor[] } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stillRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<number | null>(null);
-  const state = useRef({ map, pending, selected, frozen, mirror });
+  const state = useRef({ map, pending, selected, frozen, mirror, ghost: null as KeyboardMap | null });
   useEffect(() => {
-    state.current = { map, pending, selected, frozen, mirror };
-  }, [map, pending, selected, frozen, mirror]);
+    state.current = { map, pending, selected, frozen, mirror, ghost: realign?.base ?? null };
+  }, [map, pending, selected, frozen, mirror, realign]);
 
   const secure = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
 
@@ -99,6 +104,25 @@ export function KeyboardMapper() {
       const sx = c.width / m.frame_size[0];
       const sy = c.height / m.frame_size[1];
       const scale = Math.max(1, c.width / 900);
+      // While re-aligning: where each key was (faint), with a line to where it is now.
+      const g = state.current.ghost;
+      if (g && g.keys.length === m.keys.length) {
+        g.keys.forEach((k, i) => {
+          const [x0, y0, x1, y1] = [k.x * sx, k.y * sy, m.keys[i].x * sx, m.keys[i].y * sy];
+          ctx.globalAlpha = 0.45;
+          ctx.beginPath();
+          ctx.arc(x0, y0, 4 * scale, 0, Math.PI * 2);
+          ctx.fillStyle = "#c9d1dc";
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.strokeStyle = "#ffd34d";
+          ctx.lineWidth = 1.5 * scale;
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        });
+      }
       m.keys.forEach((k, i) => {
         const f = m.finger_overrides[k.code] ?? CODE_TO_FINGER[k.code];
         const x = k.x * sx;
@@ -157,6 +181,18 @@ export function KeyboardMapper() {
     const p = toVideo(e);
     const c = canvasRef.current;
     if (!p || !c) return;
+    if (pending && realign) {
+      // Anchor: this key is here now. Re-clicking a key replaces its anchor.
+      const { base } = realign;
+      const a = { code: pending, x: p.x * (base.frame_size[0] / c.width), y: p.y * (base.frame_size[1] / c.height) };
+      const twice = base.keys.filter((k) => k.code === pending).length > 1; // e.g. Space on both thumbs
+      const anchors = [...realign.anchors.filter((o) => twice || o.code !== pending), a];
+      setRealign({ base, anchors });
+      setMap(alignMap(base, anchors).map); // preview; saved on Done
+      setPending(null);
+      return;
+    }
+    if (realign) return;
     if (pending) {
       const base = map ?? emptyMap(c.width, c.height);
       const sx = base.frame_size[0] / c.width;
@@ -199,6 +235,7 @@ export function KeyboardMapper() {
   async function importFile(file: File) {
     try {
       update(parseMap(await file.text()));
+      setLink(null); // an imported map is not the saved config that was loaded
     } catch (e) {
       setCamError(`Could not read ${file.name}: ${(e as Error).message}`);
     }
@@ -221,14 +258,19 @@ export function KeyboardMapper() {
           {!stream && <div className="demo-empty muted">Turn on the camera, aimed the way you'll record.</div>}
           {stream && (
             <div className="overlay">
-              {pending ? <>Click on <kbd>{codeLabel(pending)}</kbd> in the picture</> : "Press a key on your keyboard, then click on it here"}
+              {realign
+                ? pending
+                  ? <>Click where <kbd>{codeLabel(pending)}</kbd> is <b>now</b></>
+                  : `Re-align: press a key, then click where it is now (${realign.anchors.length} clicked)`
+                : pending ? <>Click on <kbd>{codeLabel(pending)}</kbd> in the picture</> : "Press a key on your keyboard, then click on it here"}
             </div>
           )}
         </div>
         <p className="muted small">
           Press a key, then click its centre in the picture. Drag a dot to move it. Do the keys you type with
           (letters, digits, punctuation, space, shift, enter, backspace) on every part of the keyboard, including
-          both halves of a split board and thumb keys. Remap whenever the camera or keyboard moves.
+          both halves of a split board and thumb keys. If the camera or keyboard moves, use Re-align: click 2–3
+          keys (per half on a split board) and the rest follow.
           Orange = left hand, blue = right hand.
         </p>
       </div>
@@ -249,6 +291,29 @@ export function KeyboardMapper() {
           <input type="checkbox" checked={addExtra} onChange={(e) => setAddExtra(e.target.checked)} />
           Add as another position (a key that appears twice, like Space on both thumbs)
         </label>
+        <label className="check small">
+          <input type="checkbox" checked={Boolean(map?.split)} disabled={!map || !!realign} onChange={(e) => map && update({ ...map, split: e.target.checked })} />
+          Split keyboard (each half moves on its own)
+        </label>
+        <div className="field realign">
+          {realign ? (
+            <>
+              <span className="small">
+                Press a key and click where it is now. One key per {map?.split ? "half" : "keyboard"} shifts it;
+                two or more far apart also fix rotation. Grey dots show where keys were.
+              </span>
+              <div className="row">
+                <button className="primary" onClick={() => { update(map); setRealign(null); }} disabled={!realign.anchors.length}>Done</button>
+                <button onClick={() => { setMap(realign.base); setRealign(null); setPending(null); }}>Cancel</button>
+              </div>
+            </>
+          ) : (
+            <button disabled={!map?.keys.length} onClick={() => { setRealign({ base: map!, anchors: [] }); setSelected(null); setPending(null); }}>
+              Keyboard moved? Re-align…
+            </button>
+          )}
+        </div>
+        <SavedKeyboards map={map} onLoad={(m) => { update(m); setSelected(null); setPending(null); setRealign(null); }} />
         <label className="field">
           Map name
           <input value={map?.name ?? ""} placeholder="My keyboard" disabled={!map} onChange={(e) => map && update({ ...map, name: e.target.value })} />
@@ -278,7 +343,7 @@ export function KeyboardMapper() {
         <div className="row">
           <button disabled={!map} onClick={() => map && downloadBlob(new Blob([JSON.stringify(map, null, 2)], { type: "application/json" }), "keyboard_map.json")}>Export</button>
           <label className="filebtn">Import<input type="file" accept=".json" hidden onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} /></label>
-          <button disabled={!map} onClick={() => confirm("Delete the whole keyboard map?") && update(null)}>Clear</button>
+          <button disabled={!map} onClick={() => { if (confirm("Delete the whole keyboard map? Saved copies in your account stay.")) { update(null); setLink(null); } }}>Clear</button>
         </div>
         <p className="muted small">
           Select a dot to change which finger should press that key (for a split keyboard's thumb keys or your
